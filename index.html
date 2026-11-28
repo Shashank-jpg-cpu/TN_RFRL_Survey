@@ -507,6 +507,10 @@
                         <button class="btn-primary btn-block" onclick="snapActiveVertexToLiveGps()">
                             <i class="fa-solid fa-crosshairs"></i> Snap to My Live GPS (Standing Position)
                         </button>
+                        <!-- Undo Last Vertex Edit (DFO) -->
+                        <button type="button" id="btnUndoDfoVertex" class="btn-secondary btn-block" style="background: rgba(51, 65, 85, 0.9); border: 1px solid #64748b; color: #f8fafc; font-weight: 700;" onclick="undoLastVertexEdit()">
+                            <i class="fa-solid fa-rotate-left" style="color: #38bdf8;"></i> Undo Last Vertex Edit
+                        </button>
                         <button id="btnToggleFlag" class="btn-warning btn-block" onclick="toggleActiveVertexFlag()">
                             <i class="fa-solid fa-flag"></i> Toggle Red Action Flag
                         </button>
@@ -644,6 +648,10 @@
                         <div class="btn-group-stacked" style="margin-top: 8px;">
                             <button type="button" class="btn-primary btn-block" onclick="snapFieldVertexToStandingGps()">
                                 <i class="fa-solid fa-crosshairs"></i> Snap to My Standing GPS Location
+                            </button>
+                            <!-- Undo Last Vertex Edit (Field Officer) -->
+                            <button type="button" id="btnUndoFieldVertex" class="btn-secondary btn-block" style="background: rgba(51, 65, 85, 0.9); border: 1px solid #64748b; color: #f8fafc; font-weight: 700;" onclick="undoLastVertexEdit()">
+                                <i class="fa-solid fa-rotate-left" style="color: #38bdf8;"></i> Undo Last Vertex Edit
                             </button>
                             <button type="button" class="btn-danger btn-block" onclick="deleteFieldSelectedVertex()">
                                 <i class="fa-solid fa-trash-can"></i> Delete Selected Point
@@ -806,7 +814,7 @@
             <!-- Mobile Sidebar Backdrop (Tap outside to close drawer on phones) -->
             <div id="sidebarBackdrop" class="sidebar-backdrop" onclick="toggleSidebarPanel()"></div>
 
-            <!-- Floating Top Toolbar (Unified flexbox row: Panel toggle + My Location + Active Boundary) -->
+            <!-- Floating Top Toolbar (Unified flexbox row: Panel toggle + My Location + Undo + Active Boundary) -->
             <div class="map-top-bar">
                 <button id="btnReturnAdminDash" class="map-bar-btn btn-admin-return" style="display: none; background: #0284c7; color: #ffffff; font-weight: 700; border-color: #38bdf8;" onclick="toggleAdminMapView()" title="Return to Admin Executive Dashboard">
                     <i class="fa-solid fa-gauge-high"></i>
@@ -820,6 +828,11 @@
                     <i class="fa-solid fa-location-arrow"></i>
                     <span class="btn-label-desktop">My Location</span>
                 </button>
+                <!-- Undo Button (Always accessible on map for both DFO & Field Officers) -->
+                <button id="mapUndoBtn" class="map-bar-btn" onclick="undoLastVertexEdit()" title="Undo Last Vertex Edit (Ctrl+Z)" style="background: rgba(30, 41, 59, 0.9); border: 1px solid rgba(148, 163, 184, 0.4); color: #f8fafc; font-weight: 600;">
+                    <i class="fa-solid fa-rotate-left" style="color: #38bdf8;"></i>
+                    <span class="btn-label-desktop">Undo</span>
+                </button>
                 <div class="map-boundary-pill" title="Active Boundary">
                     <i class="fa-solid fa-draw-polygon" style="color: #38bdf8; font-size: 11px;"></i>
                     <span id="activeMapInfo" class="map-info-text">TN Forest Department</span>
@@ -831,6 +844,33 @@
                 <i class="fa-solid fa-hand-pointer"></i>
                 <span>Click map to drop <b id="mapClickPointPrompt">Point #1</b></span>
                 <button class="btn-stop-map-click" onclick="toggleMapClickMode()">Done</button>
+            </div>
+
+            <!-- Floating Top Banner when DFO is Previewing a Submitted Field Survey -->
+            <div id="fieldPreviewBanner" class="map-preview-active-banner" style="display: none;">
+                <div class="preview-banner-info">
+                    <i class="fa-solid fa-eye" style="color: #fbbf24;"></i>
+                    <span><b>PREVIEW:</b> <b id="previewSurveyTitle" style="color:#fbbf24;">Boundary</b> (<span id="previewSurveyArea">— Ha</span>)</span>
+                </div>
+                <div class="preview-banner-actions">
+                    <button type="button" class="btn-warning" id="btnPreviewEditDfo" onclick="editCurrentPreviewSurveyAsDfo()"><i class="fa-solid fa-pen-to-square"></i> Edit &amp; Review</button>
+                    <button type="button" class="btn-success" id="btnPreviewAcceptDfo" onclick="acceptCurrentPreviewSurvey()"><i class="fa-solid fa-check"></i> Accept</button>
+                    <button type="button" class="btn-danger" id="btnPreviewRejectDfo" onclick="rejectCurrentPreviewSurvey()"><i class="fa-solid fa-trash"></i> Reject</button>
+                    <button type="button" class="btn-secondary" onclick="closeFieldSurveyPreview()"><i class="fa-solid fa-xmark"></i> Close</button>
+                </div>
+            </div>
+
+            <!-- Floating Top Banner when DFO is Reviewing & Editing a Submitted Field Survey -->
+            <div id="dfoReviewBanner" class="map-review-active-banner" style="display: none;">
+                <div class="review-banner-info">
+                    <i class="fa-solid fa-user-pen" style="color: #fbbf24;"></i>
+                    <span><b>DFO REVIEW &amp; EDIT MODE:</b> Adjusting submission for <b id="dfoReviewSurveyName" style="color:#38bdf8;">Boundary</b></span>
+                </div>
+                <div class="review-banner-actions">
+                    <button type="button" class="btn-undo-mini" onclick="undoLastVertexEdit()" title="Undo Vertex Edit"><i class="fa-solid fa-rotate-left"></i> Undo</button>
+                    <button type="button" class="btn-save-dfo-finalize" onclick="saveDfoSurveyEditsAndAccept()"><i class="fa-solid fa-check-double"></i> Save DFO Changes &amp; Finalize</button>
+                    <button type="button" class="btn-cancel-dfo-review" onclick="cancelDfoSurveyEdit()"><i class="fa-solid fa-xmark"></i> Cancel</button>
+                </div>
             </div>
 
             <div id="map"></div>
@@ -1072,20 +1112,30 @@
         </div>
     </div>
 
-    <!-- 3-Way Survey Stage Audit Comparison Modal (Admin Portal) -->
+    <!-- Multi-Stage Survey Audit & 4-Layer Visual Comparison Modal (Admin Portal) -->
     <div id="adminCompareModal" class="custom-modal" style="display: none;">
-        <div class="modal-content" style="max-width: 900px; width: 95%;">
+        <div class="modal-content" style="max-width: 980px; width: 95%;">
             <div class="modal-header">
                 <div>
-                    <h3 style="margin: 0; color: #38bdf8; font-size: 16px;"><i class="fa-solid fa-code-compare"></i> 3-Way Survey Stage Comparison &amp; Audit</h3>
-                    <div id="compareModalSubtitle" style="font-size: 11.5px; color: #94a3b8; margin-top: 2px;">Comparing Stage 0 Baseline vs Stage 1 Field vs Stage 2 DFO Final</div>
+                    <h3 style="margin: 0; color: #38bdf8; font-size: 16px;"><i class="fa-solid fa-code-compare"></i> Multi-Stage Survey Audit &amp; Visual Comparison</h3>
+                    <div id="compareModalSubtitle" style="font-size: 11.5px; color: #94a3b8; margin-top: 2px;">Stage 0 Baseline vs Stage 1 Field vs Stage 2 DFO Final vs Finalized Boundary</div>
                 </div>
                 <button class="modal-close" onclick="closeAdminCompareModal()">&times;</button>
             </div>
             <div class="modal-body" style="padding: 14px;">
-                <!-- Layer Toggles -->
-                <div style="display: flex; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; background: rgba(15, 23, 42, 0.7); padding: 8px 12px; border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.15);">
-                    <span style="font-size: 11px; font-weight: 700; color: #cbd5e1; align-self: center;">Map Layers:</span>
+                <!-- View Mode Tabs -->
+                <div class="audit-tabs-row">
+                    <button type="button" id="tabAuditViewMap" class="btn-audit-tab active" onclick="switchAuditViewMode('MAP')">
+                        <i class="fa-solid fa-map-location-dot"></i> Visual Map View (4 Layers)
+                    </button>
+                    <button type="button" id="tabAuditViewCoords" class="btn-audit-tab" onclick="switchAuditViewMode('COORDS')">
+                        <i class="fa-solid fa-table-list"></i> Raw Coordinates &amp; Metadata Audit
+                    </button>
+                </div>
+
+                <!-- 4 Layer Toggles -->
+                <div style="display: flex; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; background: rgba(15, 23, 42, 0.7); padding: 8px 12px; border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.15); align-items: center;">
+                    <span style="font-size: 11px; font-weight: 700; color: #cbd5e1;">Map Layers:</span>
                     <label style="font-size: 11px; color: #fbbf24; cursor: pointer; display: flex; align-items: center; gap: 4px;">
                         <input type="checkbox" id="toggleCompareBaseline" checked onchange="toggleCompareMapLayers()">
                         <span style="width: 10px; height: 10px; border-radius: 50%; background: #fbbf24; display: inline-block;"></span> Stage 0 Baseline (Amber)
@@ -1098,38 +1148,85 @@
                         <input type="checkbox" id="toggleCompareStage2" checked onchange="toggleCompareMapLayers()">
                         <span style="width: 10px; height: 10px; border-radius: 50%; background: #34d399; display: inline-block;"></span> Stage 2 DFO Final (Green)
                     </label>
+                    <label style="font-size: 11px; color: #c084fc; cursor: pointer; display: flex; align-items: center; gap: 4px;">
+                        <input type="checkbox" id="toggleCompareFinalized" checked onchange="toggleCompareMapLayers()">
+                        <span style="width: 10px; height: 10px; border-radius: 50%; background: #c084fc; display: inline-block;"></span> Finalized Boundary (Purple)
+                    </label>
                 </div>
 
-                <!-- 3 Columns Stage Comparison Cards -->
-                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin-bottom: 12px;">
-                    <!-- Baseline -->
-                    <div style="background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(251, 191, 36, 0.3); border-radius: 8px; padding: 10px;">
-                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                            <b style="color: #fbbf24; font-size: 12px;"><i class="fa-solid fa-flag"></i> Stage 0: Baseline</b>
-                            <span style="font-size: 9.5px; background: rgba(251, 191, 36, 0.15); color: #fbbf24; padding: 2px 6px; border-radius: 4px;">Original KML</span>
+                <!-- Stage-by-Stage Area Variation Matrix (Directly shows how area varies across stages) -->
+                <div class="area-variation-grid">
+                    <div class="area-kpi-card baseline">
+                        <div class="area-kpi-title" style="color: #fbbf24;">
+                            <span>Stage 0: Baseline</span>
+                            <span id="compareBasePointCount" style="font-size: 9.5px; opacity: 0.8;">0 pts</span>
                         </div>
-                        <div id="compareBaselineMeta" style="font-size: 11px; color: #cbd5e1; line-height: 1.5; margin-bottom: 8px;">—</div>
-                        <div id="compareBaselineCoords" style="max-height: 140px; overflow-y: auto; font-family: monospace; font-size: 10px; background: rgba(2, 6, 23, 0.6); padding: 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.05); color: #94a3b8;"></div>
+                        <div id="compareBaseAreaVal" class="area-kpi-val" style="color: #fbbf24;">— Ha</div>
+                        <div id="compareBaseAreaSub" class="area-kpi-sub">Original Notified / KML</div>
                     </div>
-
-                    <!-- Stage 1 Field -->
-                    <div style="background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 8px; padding: 10px;">
-                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                            <b style="color: #38bdf8; font-size: 12px;"><i class="fa-solid fa-person-walking"></i> Stage 1: Field Edit</b>
-                            <span id="compareStage1Badge" style="font-size: 9.5px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; padding: 2px 6px; border-radius: 4px;">Pending</span>
+                    <div class="area-kpi-card stage1">
+                        <div class="area-kpi-title" style="color: #38bdf8;">
+                            <span>Stage 1: Field Edit</span>
+                            <span id="compareS1PointCount" style="font-size: 9.5px; opacity: 0.8;">0 pts</span>
                         </div>
-                        <div id="compareStage1Meta" style="font-size: 11px; color: #cbd5e1; line-height: 1.5; margin-bottom: 8px;">—</div>
-                        <div id="compareStage1Coords" style="max-height: 140px; overflow-y: auto; font-family: monospace; font-size: 10px; background: rgba(2, 6, 23, 0.6); padding: 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.05); color: #94a3b8;"></div>
+                        <div id="compareS1AreaVal" class="area-kpi-val" style="color: #38bdf8;">— Ha</div>
+                        <div id="compareS1AreaDiff" class="area-kpi-sub">Δ vs Baseline: —</div>
                     </div>
-
-                    <!-- Stage 2 DFO -->
-                    <div style="background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(52, 211, 153, 0.3); border-radius: 8px; padding: 10px;">
-                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                            <b style="color: #34d399; font-size: 12px;"><i class="fa-solid fa-shield-halved"></i> Stage 2: DFO Final</b>
-                            <span id="compareStage2Badge" style="font-size: 9.5px; background: rgba(52, 211, 153, 0.15); color: #34d399; padding: 2px 6px; border-radius: 4px;">Pending</span>
+                    <div class="area-kpi-card stage2">
+                        <div class="area-kpi-title" style="color: #34d399;">
+                            <span>Stage 2: DFO Final</span>
+                            <span id="compareS2PointCount" style="font-size: 9.5px; opacity: 0.8;">0 pts</span>
                         </div>
-                        <div id="compareStage2Meta" style="font-size: 11px; color: #cbd5e1; line-height: 1.5; margin-bottom: 8px;">—</div>
-                        <div id="compareStage2Coords" style="max-height: 140px; overflow-y: auto; font-family: monospace; font-size: 10px; background: rgba(2, 6, 23, 0.6); padding: 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.05); color: #94a3b8;"></div>
+                        <div id="compareS2AreaVal" class="area-kpi-val" style="color: #34d399;">— Ha</div>
+                        <div id="compareS2AreaDiff" class="area-kpi-sub">Δ vs Field: —</div>
+                    </div>
+                    <div class="area-kpi-card net-var">
+                        <div class="area-kpi-title" style="color: #c084fc;">
+                            <span>Net Variation</span>
+                            <span id="compareVarBadge" style="font-size: 9px; padding: 1px 5px; border-radius: 4px; background: rgba(192, 132, 252, 0.25);">—</span>
+                        </div>
+                        <div id="compareNetVarVal" class="area-kpi-val" style="color: #f1f5f9;">— Ha</div>
+                        <div id="compareNetVarPercent" class="area-kpi-sub">Total shift: —</div>
+                    </div>
+                </div>
+
+                <!-- 1. VISUAL 4-LAYER MAP CONTAINER (No vertex points, clean boundaries, shows overlaps & variations) -->
+                <div id="auditMapSection">
+                    <div id="adminCompareMap" style="height: 380px; width: 100%; border-radius: 8px; border: 1px solid rgba(148, 163, 184, 0.25); margin-bottom: 12px; position: relative; background: #0f172a;"></div>
+                </div>
+
+                <!-- 2. RAW COORDINATES & METADATA AUDIT SECTION (Toggleable Tab) -->
+                <div id="auditCoordsSection" style="display: none;">
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin-bottom: 12px;">
+                        <!-- Baseline -->
+                        <div style="background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(251, 191, 36, 0.3); border-radius: 8px; padding: 10px;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                                <b style="color: #fbbf24; font-size: 12px;"><i class="fa-solid fa-flag"></i> Stage 0: Baseline</b>
+                                <span style="font-size: 9.5px; background: rgba(251, 191, 36, 0.15); color: #fbbf24; padding: 2px 6px; border-radius: 4px;">Original KML</span>
+                            </div>
+                            <div id="compareBaselineMeta" style="font-size: 11px; color: #cbd5e1; line-height: 1.5; margin-bottom: 8px;">—</div>
+                            <div id="compareBaselineCoords" style="max-height: 160px; overflow-y: auto; font-family: monospace; font-size: 10px; background: rgba(2, 6, 23, 0.6); padding: 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.05); color: #94a3b8;"></div>
+                        </div>
+
+                        <!-- Stage 1 Field -->
+                        <div style="background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 8px; padding: 10px;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                                <b style="color: #38bdf8; font-size: 12px;"><i class="fa-solid fa-person-walking"></i> Stage 1: Field Edit</b>
+                                <span id="compareStage1Badge" style="font-size: 9.5px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; padding: 2px 6px; border-radius: 4px;">Pending</span>
+                            </div>
+                            <div id="compareStage1Meta" style="font-size: 11px; color: #cbd5e1; line-height: 1.5; margin-bottom: 8px;">—</div>
+                            <div id="compareStage1Coords" style="max-height: 160px; overflow-y: auto; font-family: monospace; font-size: 10px; background: rgba(2, 6, 23, 0.6); padding: 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.05); color: #94a3b8;"></div>
+                        </div>
+
+                        <!-- Stage 2 DFO -->
+                        <div style="background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(52, 211, 153, 0.3); border-radius: 8px; padding: 10px;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                                <b style="color: #34d399; font-size: 12px;"><i class="fa-solid fa-shield-halved"></i> Stage 2: DFO Final</b>
+                                <span id="compareStage2Badge" style="font-size: 9.5px; background: rgba(52, 211, 153, 0.15); color: #34d399; padding: 2px 6px; border-radius: 4px;">Pending</span>
+                            </div>
+                            <div id="compareStage2Meta" style="font-size: 11px; color: #cbd5e1; line-height: 1.5; margin-bottom: 8px;">—</div>
+                            <div id="compareStage2Coords" style="max-height: 160px; overflow-y: auto; font-family: monospace; font-size: 10px; background: rgba(2, 6, 23, 0.6); padding: 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.05); color: #94a3b8;"></div>
+                        </div>
                     </div>
                 </div>
 

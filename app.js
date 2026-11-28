@@ -53,6 +53,91 @@ let selectedVertexIndex = null;
 let activeMarkerInstances = [];
 let fieldMarkerInstances = [];
 
+// Undo History Stacks (Supports up to 50 edits: dragged, GPS snapped, or typed coordinates)
+let dfoUndoStack = [];
+let fieldUndoStack = [];
+
+// DFO Review Mode State
+let currentReviewSurveyId = null;
+let currentReviewSurveyOriginalCoords = null;
+let currentPreviewSurvey = null;
+
+// Multi-Stage Audit 4-Layer Map State
+let auditCompareMapInstance = null;
+let auditCompareLayersGroup = null;
+let auditLayerBaseline = null;
+let auditLayerStage1 = null;
+let auditLayerStage2 = null;
+let auditLayerFinalized = null;
+
+function pushVertexUndoState(role) {
+    if (role === 'DFO') {
+        if (!currentBoundaryData || !currentBoundaryData.coordinates) return;
+        dfoUndoStack.push({
+            coordinates: JSON.parse(JSON.stringify(currentBoundaryData.coordinates)),
+            flaggedVertices: JSON.parse(JSON.stringify(currentBoundaryData.flaggedVertices || [])),
+            selectedVertexIndex: selectedVertexIndex
+        });
+        if (dfoUndoStack.length > 50) dfoUndoStack.shift();
+    } else if (role === 'FIELD') {
+        if (!fieldActiveBoundaryData || !fieldActiveBoundaryData.coordinates) return;
+        fieldUndoStack.push({
+            coordinates: JSON.parse(JSON.stringify(fieldActiveBoundaryData.coordinates)),
+            selectedVertexIndex: fieldSelectedVertexIndex
+        });
+        if (fieldUndoStack.length > 50) fieldUndoStack.shift();
+    }
+}
+
+window.undoLastVertexEdit = async function() {
+    const user = window.surveyDB ? window.surveyDB.getCurrentUser() : null;
+    const isFieldRole = (user && user.role === 'FIELD') || (fieldActiveBoundaryData && document.getElementById('fieldPanel') && document.getElementById('fieldPanel').style.display !== 'none');
+
+    if (isFieldRole) {
+        if (!fieldUndoStack || fieldUndoStack.length === 0) {
+            showToastNotification('⚠️ Nothing to undo in Field Survey.');
+            return;
+        }
+        const prevState = fieldUndoStack.pop();
+        fieldActiveBoundaryData.coordinates = prevState.coordinates;
+        fieldSelectedVertexIndex = (prevState.selectedVertexIndex < fieldActiveBoundaryData.coordinates.length) ? prevState.selectedVertexIndex : Math.max(0, fieldActiveBoundaryData.coordinates.length - 1);
+
+        renderFieldActiveBoundary(false);
+        selectFieldVertex(fieldSelectedVertexIndex);
+        showToastNotification(`↩️ Undid vertex edit! Restored Point #${fieldSelectedVertexIndex + 1}.`);
+    } else {
+        // DFO Mode or DFO Review Mode
+        if (!dfoUndoStack || dfoUndoStack.length === 0) {
+            showToastNotification('⚠️ Nothing to undo in Boundary.');
+            return;
+        }
+        const prevState = dfoUndoStack.pop();
+        currentBoundaryData.coordinates = prevState.coordinates;
+        currentBoundaryData.flaggedVertices = prevState.flaggedVertices || [];
+        selectedVertexIndex = (prevState.selectedVertexIndex < currentBoundaryData.coordinates.length) ? prevState.selectedVertexIndex : Math.max(0, currentBoundaryData.coordinates.length - 1);
+        currentBoundaryData.updated_at = new Date().toISOString();
+
+        renderActiveBoundary(false);
+        selectActiveVertex(selectedVertexIndex);
+
+        if (!currentBoundaryData.isDfoReviewMode) {
+            await window.surveyDB.put('polygons', currentBoundaryData);
+            scheduleCloudSync(1000);
+        }
+        showToastNotification(`↩️ Undid vertex edit! Restored Point #${selectedVertexIndex + 1}.`);
+    }
+};
+
+// Keyboard listener: Ctrl+Z / Cmd+Z for instant undo
+document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        const activeTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : '';
+        if (activeTag === 'input' && document.activeElement.type === 'text') return;
+        e.preventDefault();
+        window.undoLastVertexEdit();
+    }
+});
+
 // Range normalizer (handles 'Ranipet' vs 'Ranipet Range' seamlessly)
 function normalizeDivision(d) {
     if (!d) return '';
@@ -849,6 +934,7 @@ function renderActiveBoundary(shouldFitBounds = false) {
 
     // Click on boundary line to insert intermediate sub-point (e.g. 6a, 6b...)
     activePolygonLayer.on('click', async (e) => {
+        pushVertexUndoState('DFO');
         const clickedPt = turf.point([e.latlng.lng, e.latlng.lat]);
         let minDistance = Infinity;
         let insertIdx = 0;
@@ -895,6 +981,11 @@ function renderActiveBoundary(shouldFitBounds = false) {
 
         m.on('click', () => {
             selectActiveVertex(idx);
+        });
+
+        // Record undo state before dragging starts
+        m.on('dragstart', () => {
+            pushVertexUndoState('DFO');
         });
 
         // Update coordinate input fields in real-time while dragging (10 decimal precision)
@@ -1002,6 +1093,8 @@ async function saveTypedVertexCoordinates() {
         return;
     }
 
+    pushVertexUndoState('DFO');
+
     currentBoundaryData.coordinates[selectedVertexIndex] = [Number(lon.toFixed(10)), Number(lat.toFixed(10))];
     currentBoundaryData.updated_at = new Date().toISOString();
 
@@ -1031,6 +1124,7 @@ async function snapActiveVertexToLiveGps() {
     if (selectedVertexIndex === null || !currentBoundaryData) return;
 
     const applyCoords = async (lat, lon) => {
+        pushVertexUndoState('DFO');
         currentBoundaryData.coordinates[selectedVertexIndex] = [Number(lon.toFixed(10)), Number(lat.toFixed(10))];
         currentBoundaryData.updated_at = new Date().toISOString();
         // Remove red action flag since ground point has now been verified
@@ -1120,6 +1214,8 @@ async function deleteSelectedActiveVertex() {
     if (!confirm(`Are you sure you want to delete Point #${ptNum} from "${currentBoundaryData.name}"?`)) {
         return;
     }
+
+    pushVertexUndoState('DFO');
 
     // Remove the coordinate
     currentBoundaryData.coordinates.splice(selectedVertexIndex, 1);
@@ -1336,14 +1432,17 @@ async function loadPendingFieldSurveys(shouldPull = false) {
                     <small style="color:#94a3b8;">${s.range} Range | ${s.coordinates.length} cairns | Area: <b style="color:#fbbf24;">${s.area_ha} Ha</b> ${s.submitted_by ? '&bull; By ' + s.submitted_by : ''}</small>
                 </div>
             </div>
-            <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px;">
-                <button class="btn-primary" style="padding:5px 6px; font-size:10px;" onclick="previewFieldSurvey('${s.id}')">
+            <div style="display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 4px;">
+                <button class="btn-primary" style="padding:5px 4px; font-size:10px;" onclick="previewFieldSurvey('${s.id}')" title="Preview on Map">
                     <i class="fa-solid fa-eye"></i> Preview
                 </button>
-                <button class="btn-success" style="padding:5px 6px; font-size:10px;" onclick="acceptFieldSurvey('${s.id}')">
+                <button class="btn-warning" style="padding:5px 4px; font-size:10px;" onclick="editFieldSurveyAsDfo('${s.id}')" title="Edit & Adjust Boundary as DFO">
+                    <i class="fa-solid fa-pen-to-square"></i> Edit
+                </button>
+                <button class="btn-success" style="padding:5px 4px; font-size:10px;" onclick="acceptFieldSurvey('${s.id}')" title="Accept Boundary As Is">
                     <i class="fa-solid fa-check"></i> Accept
                 </button>
-                <button class="btn-danger" style="padding:5px 6px; font-size:10px;" onclick="rejectFieldSurvey('${s.id}')">
+                <button class="btn-danger" style="padding:5px 4px; font-size:10px;" onclick="rejectFieldSurvey('${s.id}')" title="Reject Submission">
                     <i class="fa-solid fa-trash"></i> Reject
                 </button>
             </div>
@@ -1356,6 +1455,8 @@ async function loadPendingFieldSurveys(shouldPull = false) {
 async function previewFieldSurvey(surveyId) {
     const s = await window.surveyDB.get('pending_surveys', surveyId);
     if (!s) return;
+
+    currentPreviewSurvey = s;
 
     if (activePolygonLayer) map.removeLayer(activePolygonLayer);
     vertexMarkersGroup.clearLayers();
@@ -1402,8 +1503,213 @@ async function previewFieldSurvey(surveyId) {
     });
 
     document.getElementById('activeMapInfo').textContent = `${s.is_revision ? 'REVISION PREVIEW' : 'PREVIEW'}: ${s.name} (${s.range} Range) — ${s.area_ha} Ha`;
-    alert(`Showing preview of ${s.is_revision ? 'edited boundary revision' : 'survey'} "${s.name}" on map!\nClick "Accept" to overwrite official boundary or "Reject" to discard.`);
+
+    // Display floating action banner at the top of the map
+    const banner = document.getElementById('fieldPreviewBanner');
+    if (banner) {
+        const titleEl = document.getElementById('previewSurveyTitle');
+        const areaEl = document.getElementById('previewSurveyArea');
+        if (titleEl) titleEl.textContent = s.name;
+        if (areaEl) areaEl.textContent = `${s.area_ha} Ha (${s.range} Range)`;
+        banner.style.display = 'flex';
+    }
+
+    showToastNotification(`Previewing survey "${s.name}". You can Edit & Adjust, Accept As Is, or Reject.`);
 }
+
+window.editCurrentPreviewSurveyAsDfo = function() {
+    if (currentPreviewSurvey) {
+        const id = currentPreviewSurvey.id;
+        closeFieldSurveyPreview();
+        editFieldSurveyAsDfo(id);
+    }
+};
+
+window.acceptCurrentPreviewSurvey = function() {
+    if (currentPreviewSurvey) {
+        const id = currentPreviewSurvey.id;
+        closeFieldSurveyPreview();
+        acceptFieldSurvey(id);
+    }
+};
+
+window.rejectCurrentPreviewSurvey = function() {
+    if (currentPreviewSurvey) {
+        const id = currentPreviewSurvey.id;
+        closeFieldSurveyPreview();
+        rejectFieldSurvey(id);
+    }
+};
+
+window.closeFieldSurveyPreview = function() {
+    currentPreviewSurvey = null;
+    const banner = document.getElementById('fieldPreviewBanner');
+    if (banner) banner.style.display = 'none';
+    if (previewSurveyLayer && map) map.removeLayer(previewSurveyLayer);
+    if (previewMarkersGroup) previewMarkersGroup.clearLayers();
+    previewSurveyLayer = null;
+};
+
+// DFO Review & Direct Editing Mode for Field Officer's Submitted Survey
+window.editFieldSurveyAsDfo = async function(surveyId) {
+    const s = await window.surveyDB.get('pending_surveys', surveyId);
+    if (!s) return;
+
+    closeFieldSurveyPreview();
+    clearActiveBoundaryMap();
+
+    currentReviewSurveyId = surveyId;
+    currentReviewSurveyOriginalCoords = JSON.parse(JSON.stringify(s.coordinates));
+
+    // Construct active editable boundary object from this survey
+    currentBoundaryData = {
+        id: s.targetPolygonId || `REV_${s.id}`,
+        name: s.name,
+        division: s.division,
+        range: s.range,
+        type: s.type || 'RF',
+        coordinates: JSON.parse(JSON.stringify(s.coordinates)),
+        originalCoordinates: s.originalCoordinates || JSON.parse(JSON.stringify(s.coordinates)),
+        stage1Coordinates: JSON.parse(JSON.stringify(s.coordinates)),
+        stage1_officer: s.submitted_by || 'Field Staff',
+        stage1_at: s.submitted_at,
+        flaggedVertices: s.flaggedVertices ? [...s.flaggedVertices] : [],
+        isDfoReviewMode: true,
+        reviewSurveyId: surveyId
+    };
+
+    // Render interactive boundary with full draggable cairns & vertex inspector
+    renderActiveBoundary(true);
+
+    // Show DFO Review Top Banner
+    const banner = document.getElementById('dfoReviewBanner');
+    if (banner) {
+        document.getElementById('dfoReviewSurveyName').textContent = `${s.name} (${s.range} Range)`;
+        banner.style.display = 'flex';
+    }
+
+    // Reset and initialize DFO undo stack
+    dfoUndoStack = [];
+
+    showToastNotification(`✏️ DFO Review Mode: Drag markers, snap GPS, or edit coordinates. Click "Save DFO Changes & Finalize" when done.`);
+};
+
+window.cancelDfoSurveyEdit = function() {
+    if (confirm('Discard any changes made during this DFO review session?')) {
+        currentReviewSurveyId = null;
+        currentReviewSurveyOriginalCoords = null;
+        clearActiveBoundaryMap();
+        const banner = document.getElementById('dfoReviewBanner');
+        if (banner) banner.style.display = 'none';
+        showToastNotification('DFO Review mode closed.');
+    }
+};
+
+window.saveDfoSurveyEditsAndAccept = async function() {
+    if (!currentBoundaryData || !currentReviewSurveyId) return;
+
+    const survey = await window.surveyDB.get('pending_surveys', currentReviewSurveyId);
+    if (!survey) return;
+
+    const nowIso = new Date().toISOString();
+    let targetId = survey.targetPolygonId;
+    let savedPoly = null;
+
+    if (survey.is_revision && targetId) {
+        const existing = await window.surveyDB.get('polygons', targetId);
+        if (existing) {
+            if (!existing.originalCoordinates) {
+                existing.originalCoordinates = JSON.parse(JSON.stringify(existing.coordinates));
+            }
+            existing.stage1Coordinates = currentReviewSurveyOriginalCoords || survey.coordinates;
+            existing.stage2Coordinates = JSON.parse(JSON.stringify(currentBoundaryData.coordinates));
+            existing.coordinates = JSON.parse(JSON.stringify(currentBoundaryData.coordinates));
+            existing.stage = 'STAGE_2_DONE';
+            existing.stage1_status = 'COMPLETED';
+            existing.stage2_status = 'COMPLETED';
+            existing.stage2_dfo = `DFO (${survey.division})`;
+            existing.stage2_at = nowIso;
+            existing.finalized = true;
+            existing.updated_at = nowIso;
+            existing.status = 'OFFICIAL';
+            savedPoly = existing;
+            await window.surveyDB.put('polygons', existing);
+        }
+    }
+
+    if (!savedPoly) {
+        const allPolys = await window.surveyDB.getAll('polygons');
+        const cleanSurvName = (survey.name || '').trim().toLowerCase();
+        const existingByName = allPolys.find(p => 
+            (p.division || '').toLowerCase() === survey.division.toLowerCase() &&
+            (p.name || '').trim().toLowerCase() === cleanSurvName
+        );
+
+        if (existingByName) {
+            if (!existingByName.originalCoordinates) {
+                existingByName.originalCoordinates = JSON.parse(JSON.stringify(existingByName.coordinates));
+            }
+            existingByName.stage1Coordinates = currentReviewSurveyOriginalCoords || survey.coordinates;
+            existingByName.stage2Coordinates = JSON.parse(JSON.stringify(currentBoundaryData.coordinates));
+            existingByName.coordinates = JSON.parse(JSON.stringify(currentBoundaryData.coordinates));
+            existingByName.stage = 'STAGE_2_DONE';
+            existingByName.stage1_status = 'COMPLETED';
+            existingByName.stage2_status = 'COMPLETED';
+            existingByName.stage2_dfo = `DFO (${survey.division})`;
+            existingByName.stage2_at = nowIso;
+            existingByName.finalized = true;
+            existingByName.range = survey.range;
+            existingByName.status = 'OFFICIAL';
+            existingByName.updated_at = nowIso;
+            savedPoly = existingByName;
+            await window.surveyDB.put('polygons', existingByName);
+        } else {
+            savedPoly = {
+                id: `RF_${survey.division.replace(/\s+/g, '_')}_${Date.now()}`,
+                name: (survey.name || 'RF').trim(),
+                division: survey.division,
+                range: survey.range,
+                type: 'RF',
+                status: 'OFFICIAL',
+                stage: 'STAGE_2_DONE',
+                stage1_status: 'COMPLETED',
+                stage1_officer: survey.submitted_by || 'Field Staff',
+                stage1_at: survey.submitted_at || nowIso,
+                stage1Coordinates: currentReviewSurveyOriginalCoords || survey.coordinates,
+                stage2_status: 'COMPLETED',
+                stage2_dfo: `DFO (${survey.division})`,
+                stage2_at: nowIso,
+                stage2Coordinates: JSON.parse(JSON.stringify(currentBoundaryData.coordinates)),
+                finalized: true,
+                originalCoordinates: JSON.parse(JSON.stringify(survey.coordinates)),
+                coordinates: JSON.parse(JSON.stringify(currentBoundaryData.coordinates)),
+                flaggedVertices: [],
+                created_at: nowIso,
+                updated_at: nowIso
+            };
+            await window.surveyDB.put('polygons', savedPoly);
+        }
+    }
+
+    const revId = currentReviewSurveyId;
+    await window.surveyDB.delete('pending_surveys', revId);
+    if (navigator.onLine && window.surveyDB.syncCloud) {
+        await window.surveyDB.syncCloud({ deletedSurveyId: revId });
+    }
+
+    const banner = document.getElementById('dfoReviewBanner');
+    if (banner) banner.style.display = 'none';
+
+    currentReviewSurveyId = null;
+    currentReviewSurveyOriginalCoords = null;
+    currentBoundaryData.isDfoReviewMode = false;
+
+    await loadPendingFieldSurveys();
+    await loadDfoBoundaries();
+
+    showToastNotification(`✓ Successfully finalized Stage 2 approval for "${savedPoly.name}"!`);
+    alert(`Success! Survey "${savedPoly.name}" has been adjusted, approved, and finalized as the official boundary in Stage 2.`);
+};
 
 async function acceptFieldSurvey(surveyId) {
     const survey = await window.surveyDB.get('pending_surveys', surveyId);
@@ -1859,6 +2165,11 @@ window.renderFieldActiveBoundary = function(shouldFitBounds = false) {
             selectFieldVertex(idx);
         });
 
+        // Record undo state before dragging starts (Field Officer)
+        marker.on('dragstart', () => {
+            pushVertexUndoState('FIELD');
+        });
+
         marker.on('drag', (e) => {
             const pos = e.target.getLatLng();
             fieldActiveBoundaryData.coordinates[idx] = [Number(pos.lng.toFixed(10)), Number(pos.lat.toFixed(10))];
@@ -1892,6 +2203,7 @@ window.renderFieldActiveBoundary = function(shouldFitBounds = false) {
 
     // Click line to insert cairn
     activePolygonLayer.on('click', (e) => {
+        pushVertexUndoState('FIELD');
         const clickPt = turf.point([e.latlng.lng, e.latlng.lat]);
         const coords = fieldActiveBoundaryData.coordinates;
         let bestIndex = 0;
@@ -1961,6 +2273,8 @@ window.saveFieldVertexCoords = function() {
         return;
     }
 
+    pushVertexUndoState('FIELD');
+
     fieldActiveBoundaryData.coordinates[fieldSelectedVertexIndex] = [Number(lon.toFixed(10)), Number(lat.toFixed(10))];
     if (fieldMarkerInstances[fieldSelectedVertexIndex]) {
         fieldMarkerInstances[fieldSelectedVertexIndex].setLatLng([lat, lon]);
@@ -1983,6 +2297,7 @@ window.snapFieldVertexToStandingGps = function() {
     if (!fieldActiveBoundaryData || fieldSelectedVertexIndex === null) return;
 
     const applyCoords = (lat, lon) => {
+        pushVertexUndoState('FIELD');
         fieldActiveBoundaryData.coordinates[fieldSelectedVertexIndex] = [Number(lon.toFixed(10)), Number(lat.toFixed(10))];
 
         if (fieldMarkerInstances[fieldSelectedVertexIndex]) {
@@ -2037,6 +2352,7 @@ window.deleteFieldSelectedVertex = function() {
     }
 
     if (confirm(`Delete Point #${fieldSelectedVertexIndex + 1} from "${fieldActiveBoundaryData.name}"?`)) {
+        pushVertexUndoState('FIELD');
         fieldActiveBoundaryData.coordinates.splice(fieldSelectedVertexIndex, 1);
         fieldSelectedVertexIndex = Math.max(0, fieldSelectedVertexIndex - 1);
         renderFieldActiveBoundary(false); // DO NOT ZOOM OUT
@@ -3625,44 +3941,63 @@ window.openAdminCompareModal = async function(polyId) {
     currentAuditPolygon = poly;
 
     const subEl = document.getElementById('compareModalSubtitle');
-    if (subEl) subEl.textContent = `${poly.name} (${poly.division} &bull; ${poly.range ? poly.range + ' Range' : ''})`;
+    if (subEl) subEl.textContent = `${poly.name} (${poly.division} • ${poly.range ? poly.range + ' Range' : ''})`;
 
     const modal = document.getElementById('adminCompareModal');
     if (modal) modal.style.display = 'flex';
 
     // Baseline (Stage 0)
     const baseCoords = poly.originalCoordinates || poly.coordinates || [];
-    let baseArea = '0.00';
+    let baseArea = 0;
     try {
         if (baseCoords.length >= 3) {
-            baseArea = (turf.area(turf.polygon([[...baseCoords, baseCoords[0]]])) / 10000).toFixed(2);
+            baseArea = Number((turf.area(turf.polygon([[...baseCoords, baseCoords[0]]])) / 10000).toFixed(2));
         }
     } catch(e) {}
+    const basePtsEl = document.getElementById('compareBasePointCount');
+    const baseValEl = document.getElementById('compareBaseAreaVal');
+    if (basePtsEl) basePtsEl.textContent = `${baseCoords.length} pts`;
+    if (baseValEl) baseValEl.textContent = `${baseArea.toFixed(2)} Ha`;
     document.getElementById('compareBaselineMeta').innerHTML = `
         <div><b>Uploaded By:</b> ${poly.uploaded_by || 'Admin'}</div>
         <div><b>Date:</b> ${poly.uploaded_at ? new Date(poly.uploaded_at).toLocaleString() : (poly.created_at ? new Date(poly.created_at).toLocaleString() : 'Baseline')}</div>
-        <div><b>Cairns:</b> ${baseCoords.length} points | <b>Area:</b> <span style="color:#fbbf24">${baseArea} Ha</span></div>
+        <div><b>Cairns:</b> ${baseCoords.length} points | <b>Area:</b> <span style="color:#fbbf24">${baseArea.toFixed(2)} Ha</span></div>
     `;
     document.getElementById('compareBaselineCoords').innerHTML = baseCoords.map((c, i) => `#${i+1}: [${Number(c[1]).toFixed(7)}, ${Number(c[0]).toFixed(7)}]`).join('<br>');
 
     // Stage 1 (Field)
     const s1Coords = poly.stage1Coordinates || (poly.stage1_status === 'COMPLETED' ? poly.coordinates : null);
     const isS1Done = poly.stage1_status === 'COMPLETED';
+    let s1Area = 0;
     const s1Badge = document.getElementById('compareStage1Badge');
     if (s1Badge) {
         s1Badge.textContent = isS1Done ? 'COMPLETED' : 'PENDING';
         s1Badge.style.color = isS1Done ? '#38bdf8' : '#fbbf24';
     }
     if (s1Coords && s1Coords.length >= 3) {
-        let s1Area = '0.00';
-        try { s1Area = (turf.area(turf.polygon([[...s1Coords, s1Coords[0]]])) / 10000).toFixed(2); } catch(e) {}
+        try { s1Area = Number((turf.area(turf.polygon([[...s1Coords, s1Coords[0]]])) / 10000).toFixed(2)); } catch(e) {}
+        const diff1 = (s1Area - baseArea).toFixed(2);
+        const diff1Pct = baseArea > 0 ? (((s1Area - baseArea) / baseArea) * 100).toFixed(2) : '0.00';
+        const sign1 = diff1 >= 0 ? '+' : '';
+        const s1PtsEl = document.getElementById('compareS1PointCount');
+        const s1ValEl = document.getElementById('compareS1AreaVal');
+        const s1DiffEl = document.getElementById('compareS1AreaDiff');
+        if (s1PtsEl) s1PtsEl.textContent = `${s1Coords.length} pts`;
+        if (s1ValEl) s1ValEl.textContent = `${s1Area.toFixed(2)} Ha`;
+        if (s1DiffEl) s1DiffEl.innerHTML = `Δ vs Base: <b style="color:${diff1 >= 0 ? '#38bdf8' : '#f87171'}">${sign1}${diff1} Ha (${sign1}${diff1Pct}%)</b>`;
         document.getElementById('compareStage1Meta').innerHTML = `
             <div><b>Officer:</b> ${poly.stage1_officer || 'Field Staff'}</div>
             <div><b>Submitted:</b> ${poly.stage1_at ? new Date(poly.stage1_at).toLocaleString() : 'Done'}</div>
-            <div><b>Cairns:</b> ${s1Coords.length} points | <b>Area:</b> <span style="color:#38bdf8">${s1Area} Ha</span></div>
+            <div><b>Cairns:</b> ${s1Coords.length} points | <b>Area:</b> <span style="color:#38bdf8">${s1Area.toFixed(2)} Ha</span></div>
         `;
         document.getElementById('compareStage1Coords').innerHTML = s1Coords.map((c, i) => `#${i+1}: [${Number(c[1]).toFixed(7)}, ${Number(c[0]).toFixed(7)}]`).join('<br>');
     } else {
+        const s1PtsEl = document.getElementById('compareS1PointCount');
+        const s1ValEl = document.getElementById('compareS1AreaVal');
+        const s1DiffEl = document.getElementById('compareS1AreaDiff');
+        if (s1PtsEl) s1PtsEl.textContent = '0 pts';
+        if (s1ValEl) s1ValEl.textContent = '— Ha';
+        if (s1DiffEl) s1DiffEl.textContent = 'Awaiting Field Survey';
         document.getElementById('compareStage1Meta').innerHTML = '<div style="color: #fbbf24;">Awaiting Field Officer ground survey inspection.</div>';
         document.getElementById('compareStage1Coords').innerHTML = '<span style="color:#64748b;">No field coordinates submitted yet.</span>';
     }
@@ -3670,23 +4005,64 @@ window.openAdminCompareModal = async function(polyId) {
     // Stage 2 (DFO)
     const s2Coords = poly.stage2Coordinates || (poly.stage2_status === 'COMPLETED' ? poly.coordinates : null);
     const isS2Done = poly.stage2_status === 'COMPLETED';
+    let s2Area = 0;
     const s2Badge = document.getElementById('compareStage2Badge');
     if (s2Badge) {
         s2Badge.textContent = isS2Done ? 'FINALIZED' : 'PENDING';
         s2Badge.style.color = isS2Done ? '#34d399' : '#fbbf24';
     }
     if (s2Coords && s2Coords.length >= 3) {
-        let s2Area = '0.00';
-        try { s2Area = (turf.area(turf.polygon([[...s2Coords, s2Coords[0]]])) / 10000).toFixed(2); } catch(e) {}
+        try { s2Area = Number((turf.area(turf.polygon([[...s2Coords, s2Coords[0]]])) / 10000).toFixed(2)); } catch(e) {}
+        const diff2 = s1Area > 0 ? (s2Area - s1Area).toFixed(2) : (s2Area - baseArea).toFixed(2);
+        const sign2 = diff2 >= 0 ? '+' : '';
+        const s2PtsEl = document.getElementById('compareS2PointCount');
+        const s2ValEl = document.getElementById('compareS2AreaVal');
+        const s2DiffEl = document.getElementById('compareS2AreaDiff');
+        if (s2PtsEl) s2PtsEl.textContent = `${s2Coords.length} pts`;
+        if (s2ValEl) s2ValEl.textContent = `${s2Area.toFixed(2)} Ha`;
+        if (s2DiffEl) s2DiffEl.innerHTML = `Δ vs Prev: <b style="color:${diff2 == 0 ? '#34d399' : (diff2 > 0 ? '#38bdf8' : '#f87171')}">${sign2}${diff2} Ha</b>`;
         document.getElementById('compareStage2Meta').innerHTML = `
             <div><b>Reviewer:</b> ${poly.stage2_dfo || 'DFO'}</div>
             <div><b>Approved:</b> ${poly.stage2_at ? new Date(poly.stage2_at).toLocaleString() : 'Done'}</div>
-            <div><b>Cairns:</b> ${s2Coords.length} points | <b>Area:</b> <span style="color:#34d399">${s2Area} Ha</span></div>
+            <div><b>Cairns:</b> ${s2Coords.length} points | <b>Area:</b> <span style="color:#34d399">${s2Area.toFixed(2)} Ha</span></div>
         `;
         document.getElementById('compareStage2Coords').innerHTML = s2Coords.map((c, i) => `#${i+1}: [${Number(c[1]).toFixed(7)}, ${Number(c[0]).toFixed(7)}]`).join('<br>');
     } else {
+        const s2PtsEl = document.getElementById('compareS2PointCount');
+        const s2ValEl = document.getElementById('compareS2AreaVal');
+        const s2DiffEl = document.getElementById('compareS2AreaDiff');
+        if (s2PtsEl) s2PtsEl.textContent = '0 pts';
+        if (s2ValEl) s2ValEl.textContent = '— Ha';
+        if (s2DiffEl) s2DiffEl.textContent = 'Awaiting DFO Review';
         document.getElementById('compareStage2Meta').innerHTML = '<div style="color: #fbbf24;">Awaiting DFO review and final verification.</div>';
         document.getElementById('compareStage2Coords').innerHTML = '<span style="color:#64748b;">No final DFO verification yet.</span>';
+    }
+
+    // Net Stage Variation
+    const activeFinalArea = (s2Area > 0 ? s2Area : (s1Area > 0 ? s1Area : baseArea));
+    const netDiff = (activeFinalArea - baseArea).toFixed(2);
+    const netDiffPct = baseArea > 0 ? (((activeFinalArea - baseArea) / baseArea) * 100).toFixed(2) : '0.00';
+    const netSign = netDiff > 0 ? '+' : '';
+    const netValEl = document.getElementById('compareNetVarVal');
+    const netPctEl = document.getElementById('compareNetVarPercent');
+    if (netValEl) netValEl.textContent = `${netSign}${netDiff} Ha`;
+    if (netPctEl) netPctEl.innerHTML = `Shift: <b>${netSign}${netDiffPct}%</b> (${activeFinalArea.toFixed(2)} Ha total)`;
+
+    const badgeEl = document.getElementById('compareVarBadge');
+    if (badgeEl) {
+        if (Math.abs(Number(netDiff)) < 0.01) {
+            badgeEl.textContent = 'EXACT MATCH';
+            badgeEl.style.background = 'rgba(52, 211, 153, 0.25)';
+            badgeEl.style.color = '#34d399';
+        } else if (Number(netDiff) > 0) {
+            badgeEl.textContent = `EXPANDED +${netDiff} Ha`;
+            badgeEl.style.background = 'rgba(56, 189, 248, 0.25)';
+            badgeEl.style.color = '#38bdf8';
+        } else {
+            badgeEl.textContent = `REDUCED ${netDiff} Ha`;
+            badgeEl.style.background = 'rgba(239, 68, 68, 0.25)';
+            badgeEl.style.color = '#f87171';
+        }
     }
 
     // Final KML Download Button & Status
@@ -3711,90 +4087,161 @@ window.openAdminCompareModal = async function(polyId) {
         }
     }
 
-    renderCompareMapLayers(poly);
+    // Default to Map View
+    switchAuditViewMode('MAP');
+
+    // Initialize in-modal Leaflet map and render clean 4 layers
+    setTimeout(() => {
+        initAuditCompareMap(poly, baseCoords, s1Coords, s2Coords);
+    }, 80);
+};
+
+function initAuditCompareMap(poly, baseCoords, s1Coords, s2Coords) {
+    const mapEl = document.getElementById('adminCompareMap');
+    if (!mapEl) return;
+
+    if (!auditCompareMapInstance) {
+        auditCompareMapInstance = L.map('adminCompareMap', {
+            zoomControl: true,
+            attributionControl: false
+        });
+        // Satellite Hybrid tile layer
+        L.tileLayer('https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', {
+            maxZoom: 21,
+            subdomains: ['mt0', 'mt1', 'mt2', 'mt3']
+        }).addTo(auditCompareMapInstance);
+        auditCompareLayersGroup = L.layerGroup().addTo(auditCompareMapInstance);
+    }
+
+    auditCompareMapInstance.invalidateSize();
+    auditCompareLayersGroup.clearLayers();
+    auditLayerBaseline = null;
+    auditLayerStage1 = null;
+    auditLayerStage2 = null;
+    auditLayerFinalized = null;
+
+    const bounds = L.latLngBounds([]);
+
+    // 1. Stage 0 Baseline (Amber, dashed outline, clean - no vertices)
+    if (baseCoords && baseCoords.length >= 3) {
+        const latlngs = baseCoords.map(c => [c[1], c[0]]);
+        auditLayerBaseline = L.polygon(latlngs, {
+            color: '#fbbf24',
+            weight: 3,
+            dashArray: '7, 6',
+            fillColor: '#fbbf24',
+            fillOpacity: 0.15
+        }).addTo(auditCompareLayersGroup);
+        auditLayerBaseline.bindTooltip(`<b>Stage 0: Baseline</b><br>Original KML Boundary<br>${baseCoords.length} cairns`);
+        latlngs.forEach(ll => bounds.extend(ll));
+    }
+
+    // 2. Stage 1 Field Edit (Cyan, solid outline, clean - no vertices)
+    if (s1Coords && s1Coords.length >= 3) {
+        const latlngs = s1Coords.map(c => [c[1], c[0]]);
+        auditLayerStage1 = L.polygon(latlngs, {
+            color: '#38bdf8',
+            weight: 2.5,
+            fillColor: '#38bdf8',
+            fillOpacity: 0.18
+        }).addTo(auditCompareLayersGroup);
+        auditLayerStage1.bindTooltip(`<b>Stage 1: Field Edit</b><br>Officer: ${poly.stage1_officer || 'Field Staff'}<br>${s1Coords.length} cairns`);
+        latlngs.forEach(ll => bounds.extend(ll));
+    }
+
+    // 3. Stage 2 DFO Final (Green, solid outline, clean - no vertices)
+    if (s2Coords && s2Coords.length >= 3) {
+        const latlngs = s2Coords.map(c => [c[1], c[0]]);
+        auditLayerStage2 = L.polygon(latlngs, {
+            color: '#34d399',
+            weight: 3,
+            fillColor: '#34d399',
+            fillOpacity: 0.22
+        }).addTo(auditCompareLayersGroup);
+        auditLayerStage2.bindTooltip(`<b>Stage 2: DFO Final</b><br>Reviewer: ${poly.stage2_dfo || 'DFO'}<br>${s2Coords.length} cairns`);
+        latlngs.forEach(ll => bounds.extend(ll));
+    }
+
+    // 4. Finalized Boundary Layer (Purple / Violet, bold highlight)
+    const finCoords = (poly.finalized || poly.stage2_status === 'COMPLETED') ? (poly.stage2Coordinates || poly.coordinates) : null;
+    if (finCoords && finCoords.length >= 3) {
+        const latlngs = finCoords.map(c => [c[1], c[0]]);
+        auditLayerFinalized = L.polygon(latlngs, {
+            color: '#c084fc',
+            weight: 4,
+            fillColor: '#c084fc',
+            fillOpacity: 0.12
+        }).addTo(auditCompareLayersGroup);
+        auditLayerFinalized.bindTooltip(`<b>Finalized Boundary (Stage 4)</b><br>Official Cadastral Layer<br>${finCoords.length} cairns`);
+        latlngs.forEach(ll => bounds.extend(ll));
+    }
+
+    if (bounds.isValid()) {
+        auditCompareMapInstance.fitBounds(bounds, { padding: [35, 35] });
+    }
+
+    toggleCompareMapLayers();
+}
+
+window.toggleCompareMapLayers = function() {
+    const showBase = document.getElementById('toggleCompareBaseline') ? document.getElementById('toggleCompareBaseline').checked : true;
+    const showS1 = document.getElementById('toggleCompareStage1') ? document.getElementById('toggleCompareStage1').checked : true;
+    const showS2 = document.getElementById('toggleCompareStage2') ? document.getElementById('toggleCompareStage2').checked : true;
+    const showFin = document.getElementById('toggleCompareFinalized') ? document.getElementById('toggleCompareFinalized').checked : true;
+
+    if (auditCompareLayersGroup) {
+        if (auditLayerBaseline) {
+            if (showBase && !auditCompareLayersGroup.hasLayer(auditLayerBaseline)) auditCompareLayersGroup.addLayer(auditLayerBaseline);
+            else if (!showBase && auditCompareLayersGroup.hasLayer(auditLayerBaseline)) auditCompareLayersGroup.removeLayer(auditLayerBaseline);
+        }
+        if (auditLayerStage1) {
+            if (showS1 && !auditCompareLayersGroup.hasLayer(auditLayerStage1)) auditCompareLayersGroup.addLayer(auditLayerStage1);
+            else if (!showS1 && auditCompareLayersGroup.hasLayer(auditLayerStage1)) auditCompareLayersGroup.removeLayer(auditLayerStage1);
+        }
+        if (auditLayerStage2) {
+            if (showS2 && !auditCompareLayersGroup.hasLayer(auditLayerStage2)) auditCompareLayersGroup.addLayer(auditLayerStage2);
+            else if (!showS2 && auditCompareLayersGroup.hasLayer(auditLayerStage2)) auditCompareLayersGroup.removeLayer(auditLayerStage2);
+        }
+        if (auditLayerFinalized) {
+            if (showFin && !auditCompareLayersGroup.hasLayer(auditLayerFinalized)) auditCompareLayersGroup.addLayer(auditLayerFinalized);
+            else if (!showFin && auditCompareLayersGroup.hasLayer(auditLayerFinalized)) auditCompareLayersGroup.removeLayer(auditLayerFinalized);
+        }
+    }
+};
+
+window.switchAuditViewMode = function(mode) {
+    const mapSection = document.getElementById('auditMapSection');
+    const coordsSection = document.getElementById('auditCoordsSection');
+    const tabMap = document.getElementById('tabAuditViewMap');
+    const tabCoords = document.getElementById('tabAuditViewCoords');
+
+    if (mode === 'MAP') {
+        if (mapSection) mapSection.style.display = 'block';
+        if (coordsSection) coordsSection.style.display = 'none';
+        if (tabMap) tabMap.className = 'btn-audit-tab active';
+        if (tabCoords) tabCoords.className = 'btn-audit-tab';
+        if (auditCompareMapInstance) {
+            setTimeout(() => auditCompareMapInstance.invalidateSize(), 60);
+        }
+    } else {
+        if (mapSection) mapSection.style.display = 'none';
+        if (coordsSection) coordsSection.style.display = 'block';
+        if (tabMap) tabMap.className = 'btn-audit-tab';
+        if (tabCoords) tabCoords.className = 'btn-audit-tab active';
+    }
 };
 
 window.closeAdminCompareModal = function() {
     const modal = document.getElementById('adminCompareModal');
     if (modal) modal.style.display = 'none';
-    clearAuditMapLayers();
-};
-
-function clearAuditMapLayers() {
-    if (auditBaselineLayer && map) map.removeLayer(auditBaselineLayer);
-    if (auditStage1Layer && map) map.removeLayer(auditStage1Layer);
-    if (auditStage2Layer && map) map.removeLayer(auditStage2Layer);
-    auditBaselineLayer = null;
-    auditStage1Layer = null;
-    auditStage2Layer = null;
-}
-
-function renderCompareMapLayers(poly) {
-    clearAuditMapLayers();
-    if (!map) return;
-
-    const baseCoords = poly.originalCoordinates || poly.coordinates || [];
-    const s1Coords = poly.stage1Coordinates;
-    const s2Coords = poly.stage2Coordinates || (poly.stage2_status === 'COMPLETED' ? poly.coordinates : null);
-
-    const bounds = L.latLngBounds([]);
-
-    if (baseCoords.length >= 3) {
-        const latlngs = baseCoords.map(c => [c[1], c[0]]);
-        auditBaselineLayer = L.polygon(latlngs, {
-            color: '#fbbf24',
-            weight: 3,
-            dashArray: '6, 6',
-            fillColor: '#fbbf24',
-            fillOpacity: 0.12
-        }).addTo(map);
-        latlngs.forEach(ll => bounds.extend(ll));
+    if (auditCompareLayersGroup) {
+        auditCompareLayersGroup.clearLayers();
     }
-
-    if (s1Coords && s1Coords.length >= 3) {
-        const latlngs = s1Coords.map(c => [c[1], c[0]]);
-        auditStage1Layer = L.polygon(latlngs, {
-            color: '#38bdf8',
-            weight: 3,
-            fillColor: '#38bdf8',
-            fillOpacity: 0.18
-        }).addTo(map);
-        latlngs.forEach(ll => bounds.extend(ll));
-    }
-
-    if (s2Coords && s2Coords.length >= 3) {
-        const latlngs = s2Coords.map(c => [c[1], c[0]]);
-        auditStage2Layer = L.polygon(latlngs, {
-            color: '#10b981',
-            weight: 3.5,
-            fillColor: '#10b981',
-            fillOpacity: 0.25
-        }).addTo(map);
-        latlngs.forEach(ll => bounds.extend(ll));
-    }
-
-    if (bounds.isValid()) {
-        map.fitBounds(bounds, { padding: [50, 50] });
-    }
-}
-
-window.toggleCompareMapLayers = function() {
-    const showBase = document.getElementById('toggleCompareBaseline').checked;
-    const showS1 = document.getElementById('toggleCompareStage1').checked;
-    const showS2 = document.getElementById('toggleCompareStage2').checked;
-
-    if (auditBaselineLayer && map) {
-        if (showBase) map.addLayer(auditBaselineLayer);
-        else map.removeLayer(auditBaselineLayer);
-    }
-    if (auditStage1Layer && map) {
-        if (showS1) map.addLayer(auditStage1Layer);
-        else map.removeLayer(auditStage1Layer);
-    }
-    if (auditStage2Layer && map) {
-        if (showS2) map.addLayer(auditStage2Layer);
-        else map.removeLayer(auditStage2Layer);
-    }
+    auditLayerBaseline = null;
+    auditLayerStage1 = null;
+    auditLayerStage2 = null;
+    auditLayerFinalized = null;
+    currentAuditPolygon = null;
 };
 
 window.downloadFinalizedKmlFromCompare = function() {
