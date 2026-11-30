@@ -371,7 +371,9 @@ module.exports = async function handler(req, res) {
                         } else {
                             const existTime = existing.updated_at ? new Date(existing.updated_at).getTime() : (existing.created_at ? new Date(existing.created_at).getTime() : 0);
                             const inTime = p.updated_at ? new Date(p.updated_at).getTime() : (p.created_at ? new Date(p.created_at).getTime() : 0);
-                            if (inTime >= existTime) {
+                            const exCairns = (existing.coordinates || []).length;
+                            const inCairns = (p.coordinates || []).length;
+                            if (inCairns > exCairns || inTime >= existTime) {
                                 p.id = existing.id; // Keep canonical ID, overwrite data
                                 polyByNameMap.set(key, p);
                             }

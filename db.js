@@ -503,32 +503,65 @@ class SurveyDB {
             // 3. Fast High-Scale Polygon Sync (Handles 3500+ boundaries in ~50ms via single transaction)
             if (cloudData.polygons && Array.isArray(cloudData.polygons)) {
                 const delSet = new Set(allDelPolyIds);
-                const cloudPolyIds = new Set(cloudData.polygons.map(p => p.id));
-                const allLocal = await this.getAll('polygons');
+                let allLocal = await this.getAll('polygons');
+
+                // 3a. Auto-purge any duplicate local records with same division + name
+                const localSeen = new Map();
+                for (const lp of allLocal) {
+                    if (!lp || !lp.id) continue;
+                    const k = `${(lp.division || '').toLowerCase().trim()}:::${(lp.name || '').toLowerCase().trim()}`;
+                    if (localSeen.has(k)) {
+                        const existing = localSeen.get(k);
+                        const lpCairns = (lp.coordinates || []).length;
+                        const exCairns = (existing.coordinates || []).length;
+                        if (lpCairns > exCairns) {
+                            await this.delete('polygons', existing.id);
+                            localSeen.set(k, lp);
+                        } else {
+                            await this.delete('polygons', lp.id);
+                        }
+                    } else {
+                        localSeen.set(k, lp);
+                    }
+                }
+                allLocal = Array.from(localSeen.values());
 
                 const currentUser = this.getCurrentUser();
                 const isDfoOrStaff = currentUser && (currentUser.role === 'DFO' || currentUser.role === 'FIELD_OFFICER');
 
                 if (isDfoOrStaff) {
-                    const toPurge = allLocal.filter(lp => lp && lp.id && !cloudPolyIds.has(lp.id)).map(lp => lp.id);
+                    const cloudKeys = new Set(cloudData.polygons.map(p => `${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}`));
+                    const toPurge = allLocal.filter(lp => {
+                        const k = `${(lp.division || '').toLowerCase().trim()}:::${(lp.name || '').toLowerCase().trim()}`;
+                        return !cloudKeys.has(k);
+                    }).map(lp => lp.id);
                     if (toPurge.length > 0) {
                         await this.bulkDelete('polygons', toPurge);
                     }
                 }
 
-                // In-memory timestamp comparison
-                const localMap = new Map((allLocal || []).map(p => [p.id, p]));
+                // In-memory key comparison by division:::name
+                const localKeyMap = new Map();
+                allLocal.forEach(p => {
+                    const k = `${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}`;
+                    localKeyMap.set(k, p);
+                });
                 const toUpsert = [];
 
                 for (const p of cloudData.polygons) {
                     if (p && p.id && !delSet.has(p.id)) {
-                        const local = localMap.get(p.id);
+                        const k = `${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}`;
+                        const local = localKeyMap.get(k);
                         if (!local) {
                             toUpsert.push(p);
                         } else {
                             const localTime = local.updated_at ? new Date(local.updated_at).getTime() : (local.created_at ? new Date(local.created_at).getTime() : 0);
                             const cloudTime = p.updated_at ? new Date(p.updated_at).getTime() : (p.created_at ? new Date(p.created_at).getTime() : 0);
-                            if (cloudTime >= localTime) {
+                            const localCairns = (local.coordinates || []).length;
+                            const cloudCairns = (p.coordinates || []).length;
+
+                            if (cloudCairns > localCairns || cloudTime > localTime) {
+                                p.id = local.id;
                                 toUpsert.push(p);
                             }
                         }
