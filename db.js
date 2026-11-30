@@ -480,8 +480,7 @@ class SurveyDB {
             }
 
             // 1b. Remove deleted polygons locally
-            const localDelList = JSON.parse(localStorage.getItem('tn_deleted_polygons') || '[]');
-            const allDelPolyIds = Array.from(new Set([...(cloudData.deleted_polygon_ids || []), ...localDelList]));
+            const allDelPolyIds = cloudData.deleted_polygon_ids || [];
             if (allDelPolyIds.length > 0) {
                 await this.bulkDelete('polygons', allDelPolyIds);
             }
@@ -690,12 +689,12 @@ class SurveyDB {
 
     async syncCloud(options = {}) {
         if (!navigator.onLine) return false;
+        try { localStorage.removeItem('tn_deleted_polygons'); } catch(e) {}
         const users = await this.getAll('users');
         const polygons = await this.getAll('polygons');
         const pending_surveys = await this.getAll('pending_surveys');
 
-        const localDelList = JSON.parse(localStorage.getItem('tn_deleted_polygons') || '[]');
-        const allDelPolyIds = Array.from(new Set([...(options.deletedPolygonId ? [options.deletedPolygonId] : []), ...localDelList]));
+        const allDelPolyIds = options.deletedPolygonId ? [options.deletedPolygonId] : [];
 
         const payload = {
             action: 'sync_data',
