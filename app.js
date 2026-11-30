@@ -3439,44 +3439,61 @@ window.switchAdminTab = function(tab) {
 };
 
 // Universal Robust KML & GeoJSON Coordinate Extractor
+function parseCoordinateString(str) {
+    if (!str) return [];
+    const pairRegex = /([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)(?:\s*,\s*[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)?/g;
+    const coords = [];
+    let p;
+    while ((p = pairRegex.exec(str)) !== null) {
+        const lon = parseFloat(p[1]);
+        const lat = parseFloat(p[2]);
+        if (!isNaN(lon) && !isNaN(lat)) {
+            coords.push([Number(lon.toFixed(10)), Number(lat.toFixed(10))]);
+        }
+    }
+    return coords;
+}
+
 function extractCoordinatesFromKml(kmlText) {
     if (!kmlText) return [];
     
-    // Clean CDATA tags
+    // 1. DOMParser extraction (handles XML namespaces cleanly)
+    try {
+        if (typeof DOMParser !== 'undefined') {
+            const parser = new DOMParser();
+            const doc = parser.parseFromString(kmlText, 'text/xml');
+            if (!doc.querySelector('parsererror')) {
+                const coordNodes = doc.querySelectorAll('coordinates, *|coordinates');
+                let maxCoords = [];
+                coordNodes.forEach(node => {
+                    const pts = parseCoordinateString(node.textContent);
+                    if (pts.length > maxCoords.length) maxCoords = pts;
+                });
+                if (maxCoords.length >= 3) return maxCoords;
+            }
+        }
+    } catch(e) {}
+
+    // 2. Regex fallback (supports namespaced <kml:coordinates> and standard <coordinates>)
     const cleanText = kmlText.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
-    
-    // 1. Find all <coordinates> blocks
-    const coordMatches = cleanText.matchAll(/<coordinates[^>]*>([\s\S]*?)<\/coordinates>/gi);
+    const coordMatches = cleanText.matchAll(/<([a-zA-Z0-9_-]+:)?coordinates[^>]*>([\s\S]*?)<\/\1?coordinates>/gi);
     let bestCoords = [];
     
     for (const match of coordMatches) {
-        const block = match[1];
+        const block = match[2];
         if (!block) continue;
-        
-        // Universal robust pair regex: matches (lon, lat) with optional altitude
-        // Handles arbitrary whitespace, newlines, and spaces after commas
-        const pairRegex = /([-+]?\d+(?:\.\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?)(?:\s*,\s*[-+]?\d+(?:\.\d+)?)?/g;
-        const coords = [];
-        let p;
-        while ((p = pairRegex.exec(block)) !== null) {
-            const lon = parseFloat(p[1]);
-            const lat = parseFloat(p[2]);
-            if (!isNaN(lon) && !isNaN(lat)) {
-                coords.push([Number(lon.toFixed(10)), Number(lat.toFixed(10))]);
-            }
-        }
-        
+        const coords = parseCoordinateString(block);
         if (coords.length > bestCoords.length) {
             bestCoords = coords;
         }
     }
     
-    // 2. Fallback to <gx:coord> (Google Earth extension format: "lon lat alt")
+    // 3. Fallback to <gx:coord> (Google Earth extension format: "lon lat alt")
     if (bestCoords.length < 3) {
-        const gxMatches = cleanText.matchAll(/<gx:coord[^>]*>([\s\S]*?)<\/gx:coord>/gi);
+        const gxMatches = cleanText.matchAll(/<([a-zA-Z0-9_-]+:)?(?:gx:)?coord[^>]*>([\s\S]*?)<\/\1?(?:gx:)?coord>/gi);
         const gxCoords = [];
         for (const gm of gxMatches) {
-            const str = (gm[1] || '').trim();
+            const str = (gm[2] || '').trim();
             const parts = str.split(/\s+/);
             if (parts.length >= 2) {
                 const lon = parseFloat(parts[0]);
@@ -3496,20 +3513,85 @@ function extractCoordinatesFromKml(kmlText) {
 
 function parseKmlAllPlacemarks(kmlText) {
     if (!kmlText) return [];
-    const cleanText = kmlText.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
-    const placemarkMatches = cleanText.matchAll(/<Placemark[^>]*>([\s\S]*?)<\/Placemark>/gi);
     const placemarks = [];
+
+    // 1. DOMParser extraction (standard browser DOM)
+    try {
+        if (typeof DOMParser !== 'undefined') {
+            const parser = new DOMParser();
+            const doc = parser.parseFromString(kmlText, 'text/xml');
+            if (!doc.querySelector('parsererror')) {
+                const pmNodes = doc.querySelectorAll('Placemark, *|Placemark');
+                pmNodes.forEach((pm, idx) => {
+                    let name = '';
+                    const nameEl = pm.querySelector('name, *|name');
+                    if (nameEl && nameEl.textContent) name = nameEl.textContent.trim();
+
+                    if (!name) {
+                        const dataEls = pm.querySelectorAll('SimpleData, *|SimpleData, Data, *|Data');
+                        for (const d of dataEls) {
+                            const attrName = (d.getAttribute('name') || '').toLowerCase();
+                            if (attrName.includes('rf_name') || attrName.includes('name') || attrName.includes('rng_name') || attrName.includes('dn_name')) {
+                                if (d.textContent && d.textContent.trim()) {
+                                    name = d.textContent.trim();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    const coordEls = pm.querySelectorAll('coordinates, *|coordinates');
+                    let bestCoords = [];
+                    coordEls.forEach(cNode => {
+                        const pts = parseCoordinateString(cNode.textContent);
+                        if (pts.length > bestCoords.length) bestCoords = pts;
+                    });
+
+                    if (bestCoords.length < 3) {
+                        const gxEls = pm.querySelectorAll('coord, *|coord');
+                        const gxCoords = [];
+                        gxEls.forEach(gNode => {
+                            const parts = (gNode.textContent || '').trim().split(/\s+/);
+                            if (parts.length >= 2) {
+                                const lon = parseFloat(parts[0]);
+                                const lat = parseFloat(parts[1]);
+                                if (!isNaN(lon) && !isNaN(lat)) {
+                                    gxCoords.push([Number(lon.toFixed(10)), Number(lat.toFixed(10))]);
+                                }
+                            }
+                        });
+                        if (gxCoords.length >= 3) bestCoords = gxCoords;
+                    }
+
+                    if (bestCoords.length >= 3) {
+                        placemarks.push({
+                            name: name || ('Boundary_' + (idx + 1)),
+                            coordinates: bestCoords
+                        });
+                    }
+                });
+
+                if (placemarks.length > 0) return placemarks;
+            }
+        }
+    } catch (e) {
+        console.warn('DOMParser KML placemarks parsing error, falling back:', e);
+    }
+
+    // 2. Regex fallback for namespaced and standard KML
+    const cleanText = kmlText.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+    const placemarkMatches = cleanText.matchAll(/<([a-zA-Z0-9_-]+:)?Placemark[^>]*>([\s\S]*?)<\/\1?Placemark>/gi);
     
     for (const pm of placemarkMatches) {
-        const block = pm[1];
+        const block = pm[2];
         let name = '';
-        const nameM = block.match(/<name[^>]*>([\s\S]*?)<\/name>/i);
-        if (nameM) name = nameM[1].trim();
+        const nameM = block.match(/<([a-zA-Z0-9_-]+:)?name[^>]*>([\s\S]*?)<\/\1?name>/i);
+        if (nameM) name = nameM[2].trim();
         
-        // Also check SimpleData if <name> is empty
+        // Also check SimpleData with any variation of name
         if (!name) {
-            const simpleM = block.match(/<SimpleData\s+name=["'](?:RF_NAME|RNG_NAME|DN_NAME|NAME)["'][^>]*>([\s\S]*?)<\/SimpleData>/i);
-            if (simpleM) name = simpleM[1].trim();
+            const simpleM = block.match(/<([a-zA-Z0-9_-]+:)?SimpleData\s+name=["'][^"']*(?:RF_NAME|RNG_NAME|DN_NAME|NAME)[^"']*["'][^>]*>([\s\S]*?)<\/\1?SimpleData>/i);
+            if (simpleM) name = simpleM[2].trim();
         }
         
         const coords = extractCoordinatesFromKml(block);
@@ -3643,7 +3725,7 @@ window.handleAdminKmlFileUpload = async function(e) {
         if (window.JSZip) {
             try {
                 const zip = await JSZip.loadAsync(file);
-                let kmlFile = zip.file('doc.kml') || Object.values(zip.files).find(f => f.name.toLowerCase().endsWith('.kml'));
+                let kmlFile = zip.file('doc.kml') || Object.values(zip.files).find(f => !f.dir && f.name.toLowerCase().endsWith('.kml'));
                 if (kmlFile) {
                     text = await kmlFile.async('text');
                 } else {
