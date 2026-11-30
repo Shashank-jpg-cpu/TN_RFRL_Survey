@@ -767,8 +767,9 @@ class SurveyDB {
         const cleanPass = (password || '').trim();
 
         // 1. MASTER ADMIN AUTHENTICATION (All 51 Divisions & Ranges)
-        // Whenever admin and admin@123 are entered, division selection is ignored
-        if (cleanUser === 'admin' && (cleanPass === 'admin@123' || cleanPass === 'admin')) {
+        // High-security password protection: requires exact strong password
+        const adminExpectedPass = (window.TN_ADMIN_CREDENTIALS && window.TN_ADMIN_CREDENTIALS.password) ? window.TN_ADMIN_CREDENTIALS.password : 'TNForest#Admin$2026!Master';
+        if (cleanUser === 'admin' && cleanPass === adminExpectedPass) {
             const session = {
                 division: 'All Divisions',
                 role: 'ADMIN',
@@ -786,13 +787,16 @@ class SurveyDB {
             if (navigator.onLine) {
                 try { await this.pullFromCloud(); } catch(e) {}
             }
-            // Verify against 51 DFO credentials directory
+            // Verify strictly against 51 DFO credentials directory (unique unguessable passwords)
             const expectedCreds = window.getDfoCreds ? window.getDfoCreds(division) : null;
-            const validUsername = expectedCreds ? expectedCreds.username.toLowerCase() : `dfo_${division.toLowerCase()}`;
-            const validPassword = expectedCreds ? expectedCreds.password : 'dfo@123';
+            if (!expectedCreds) return null;
 
-            const userMatches = (cleanUser === validUsername || cleanUser === `dfo_${division.toLowerCase().replace(/[^a-z0-9]/gi, '')}` || cleanUser === 'dfo');
-            const passMatches = (cleanPass === validPassword || cleanPass === 'dfo@123' || cleanPass === 'admin@123');
+            const validUsername = expectedCreds.username.toLowerCase();
+            const validPassword = expectedCreds.password;
+
+            // Strict credential verification: no global fallback passwords!
+            const userMatches = (cleanUser === validUsername);
+            const passMatches = (cleanPass === validPassword);
 
             if (userMatches && passMatches) {
                 const sessionKey = `DFO_${division.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
@@ -812,7 +816,7 @@ class SurveyDB {
                     division: division,
                     role: 'DFO',
                     range: null,
-                    username: expectedCreds ? expectedCreds.username : `dfo_${cleanUser}`,
+                    username: expectedCreds.username,
                     name: `DFO (${division})`,
                     sessionKey: sessionKey,
                     login_time: new Date().toISOString()

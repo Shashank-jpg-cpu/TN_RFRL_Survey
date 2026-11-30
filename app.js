@@ -422,8 +422,6 @@ async function handleUniversalLogin(e) {
             checkAuthSession();
         } else {
             if (selectedLoginRole === 'DFO') {
-                const creds = window.getDfoCreds ? window.getDfoCreds(div) : null;
-                const hint = creds ? ` (Expected: ${creds.username} / ${creds.password})` : '';
                 errBox.textContent = `Invalid DFO credentials for ${div}! Please verify your assigned division username and password.`;
             } else {
                 errBox.textContent = `Invalid Field Officer credentials for ${range || 'selected'} Range in ${div}! Please verify with your DFO or ensure your DFO has registered your login in the DFO Portal.`;

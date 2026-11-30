@@ -27,13 +27,11 @@ Deploy this app to Vercel in less than 1 minute:
 
 ---
 
-## 🔑 Officer Roles & Default Demo Credentials
+## 🔑 Officer Roles & Access Credentials
 
-| Role | Username | Password | Permissions |
-| :--- | :--- | :--- | :--- |
-| **DFO** | `dfo_cbe` | `dfo@123` | View all RF/RLs in division, review revisions, export clean KML/GeoJSON |
-| **Forest Range Officer** | `fro_boluvampatti` | `fro@123` | Range-level vertex verification, flag dispute cairns |
-| **Field Surveyor** | `surveyor_cbe` | `field@123` | Ground standing GPS capture, drag/shift vertices, add new polygons |
+- **Master State Admin**: Username: `admin` | Password: `TNForest#Admin$2026!Master` (Full statewide access & executive audit)
+- **DFO Portal (All 51 Divisions)**: Each of the 51 Divisions has its own unique, unguessable, high-security password. Refer to the official confidential directory: `TN_Forest_All_51_Divisions_DFO_Credentials.pdf` / `.html`.
+- **Field Staff**: Field Officer accounts are provisioned and managed directly by each respective DFO inside the DFO Portal ("Field Staff Access Management").
 
 ---
 
