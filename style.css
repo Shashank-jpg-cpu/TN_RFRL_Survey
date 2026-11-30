@@ -2983,3 +2983,41 @@ html.user-authenticated #mainContainer { display: flex !important; }
     }
 }
 
+
+
+/* High-Scale Admin Table Pagination */
+.btn-page-nav {
+    background: rgba(30, 41, 59, 0.9);
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    color: #f8fafc;
+    border-radius: 4px;
+    padding: 4px 8px;
+    font-size: 11px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.btn-page-nav:hover:not(:disabled) {
+    background: #0284c7;
+    border-color: #38bdf8;
+    color: #ffffff;
+}
+
+.admin-page-select {
+    background: rgba(15, 23, 42, 0.9);
+    border: 1px solid rgba(148, 163, 184, 0.4);
+    color: #38bdf8;
+    font-weight: 700;
+    border-radius: 4px;
+    padding: 3px 6px;
+    font-size: 11px;
+    cursor: pointer;
+    outline: none;
+}
+
+.admin-page-select:focus {
+    border-color: #38bdf8;
+}

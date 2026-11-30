@@ -441,16 +441,37 @@ window.handleForceLogin = async function() {
     const pass = document.getElementById('loginPassword').value.trim();
     const errBox = document.getElementById('loginError');
 
+    const forceBtn = document.querySelector('.btn-force-takeover');
+    if (forceBtn) {
+        forceBtn.disabled = true;
+        forceBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Disconnecting Remote Session & Logging in...';
+    }
+
     try {
         const session = await window.surveyDB.authenticate(div, selectedLoginRole, range, user, pass, true);
         if (session && !session.blocked) {
             errBox.style.display = 'none';
-            checkAuthSession();
+            await checkAuthSession();
         } else {
-            errBox.textContent = session ? session.message : 'Unable to acquire portal session.';
+            if (forceBtn) {
+                forceBtn.disabled = false;
+                forceBtn.innerHTML = '<i class="fa-solid fa-right-to-bracket"></i> Force Logout Mobile Phone & Login Here';
+            }
+            errBox.innerHTML = `
+                <div style="color: #f87171; margin-bottom: 8px;">
+                    <i class="fa-solid fa-circle-exclamation"></i> ${session ? session.message : 'Unable to acquire portal session.'}
+                </div>
+                <button type="button" class="btn-force-takeover" onclick="handleForceLogin()">
+                    <i class="fa-solid fa-right-to-bracket"></i> Retry Force Logout &amp; Login
+                </button>
+            `;
             errBox.style.display = 'block';
         }
     } catch (err) {
+        if (forceBtn) {
+            forceBtn.disabled = false;
+            forceBtn.innerHTML = '<i class="fa-solid fa-right-to-bracket"></i> Force Logout Mobile Phone & Login Here';
+        }
         errBox.textContent = `Login error: ${err.message}`;
         errBox.style.display = 'block';
     }
@@ -1497,7 +1518,16 @@ async function previewFieldSurvey(surveyId) {
             iconAnchor: [13, 13]
         });
         const marker = L.marker([c[1], c[0]], { icon: icon }).addTo(previewMarkersGroup);
-        marker.bindPopup(`<b>Cairn #${idx + 1} (${s.is_revision ? 'Revised' : 'Proposed'})</b><br>Lat: ${format10Dec(c[1])}<br>Lon: ${format10Dec(c[0])}`);
+        marker.bindPopup(`
+            <div style="min-width: 170px;">
+                <div style="font-weight: 700; color: #fbbf24; margin-bottom: 4px;">Cairn #${idx + 1} (${s.is_revision ? 'Revised' : 'Proposed'})</div>
+                <div style="font-size: 11px; color: #cbd5e1;">Lat: ${format10Dec(c[1])}</div>
+                <div style="font-size: 11px; color: #cbd5e1; margin-bottom: 8px;">Lon: ${format10Dec(c[0])}</div>
+                <button type="button" class="btn-warning" style="width: 100%; padding: 5px 8px; font-size: 11px; font-weight: 700; border-radius: 4px; cursor: pointer;" onclick="editCurrentPreviewSurveyAsDfo(); selectActiveVertex(${idx});">
+                    <i class="fa-solid fa-pen-to-square"></i> Edit Boundary as DFO
+                </button>
+            </div>
+        `);
     });
 
     document.getElementById('activeMapInfo').textContent = `${s.is_revision ? 'REVISION PREVIEW' : 'PREVIEW'}: ${s.name} (${s.range} Range) — ${s.area_ha} Ha`;
@@ -3599,6 +3629,10 @@ function getBoundaryType(name) {
 }
 window.getBoundaryType = getBoundaryType;
 
+let adminCurrentPage = 1;
+let adminPageSize = 50;
+let adminFilteredList = [];
+
 async function loadAdminDashboard() {
     // Reconcile with latest cloud master database if online
     if (navigator.onLine && window.surveyDB && window.surveyDB.pullFromCloud) {
@@ -3611,6 +3645,22 @@ async function loadAdminDashboard() {
 
     const all = await window.surveyDB.getAll('polygons');
     adminAllPolygonsCache = all || [];
+
+    // Pre-calculate cached_area_ha ONCE so 3500+ items filter in <1ms without repeated turf.area loops
+    adminAllPolygonsCache.forEach(p => {
+        if (p && !p.cached_area_ha) {
+            try {
+                if (p.coordinates && p.coordinates.length >= 3) {
+                    const cl = [...p.coordinates, p.coordinates[0]];
+                    p.cached_area_ha = (turf.area(turf.polygon([cl])) / 10000).toFixed(2);
+                } else {
+                    p.cached_area_ha = '0.00';
+                }
+            } catch(e) {
+                p.cached_area_ha = '0.00';
+            }
+        }
+    });
 
     updateAdminKpiCounts();
     filterAdminBoundaries();
@@ -3694,34 +3744,62 @@ window.filterAdminBoundaries = function() {
         );
     }
 
+    adminFilteredList = list;
+    adminCurrentPage = 1;
+
     const countEl = document.getElementById('adminFilteredCount');
     if (countEl) countEl.textContent = list.length;
 
-    renderAdminBoundaryCards(list);
+    renderAdminBoundaryCards();
 };
 
-function renderAdminBoundaryCards(list) {
+window.changeAdminPage = function(newPage) {
+    const effectivePageSize = adminPageSize === 'ALL' ? adminFilteredList.length : Number(adminPageSize);
+    const totalPages = Math.max(1, Math.ceil(adminFilteredList.length / effectivePageSize));
+    if (newPage < 1) newPage = 1;
+    if (newPage > totalPages) newPage = totalPages;
+    adminCurrentPage = newPage;
+    renderAdminBoundaryCards();
+};
+
+window.changeAdminPageSize = function(sizeVal) {
+    adminPageSize = sizeVal === 'ALL' ? 'ALL' : Number(sizeVal);
+    adminCurrentPage = 1;
+    renderAdminBoundaryCards();
+};
+
+function renderAdminBoundaryCards() {
     const tbody = document.getElementById('adminBoundariesTableBody');
     if (!tbody) return;
 
-    if (list.length === 0) {
+    const total = adminFilteredList.length;
+
+    if (total === 0) {
         tbody.innerHTML = '<tr><td colspan="9" style="text-align: center; padding: 24px; color: #94a3b8;">No boundaries match the current filter.</td></tr>';
+        renderPaginationUI(0, 1, 1);
         return;
     }
 
+    const effectivePageSize = adminPageSize === 'ALL' ? total : Number(adminPageSize);
+    const totalPages = Math.max(1, Math.ceil(total / effectivePageSize));
+
+    if (adminCurrentPage > totalPages) adminCurrentPage = totalPages;
+    if (adminCurrentPage < 1) adminCurrentPage = 1;
+
+    const startIdx = (adminCurrentPage - 1) * effectivePageSize;
+    const endIdx = Math.min(startIdx + effectivePageSize, total);
+    const pageItems = adminFilteredList.slice(startIdx, endIdx);
+
     tbody.innerHTML = '';
-    list.forEach((p, idx) => {
+    const fragment = document.createDocumentFragment();
+
+    pageItems.forEach((p, i) => {
+        const globalIdx = startIdx + i + 1;
         const isS1Done = p.stage1_status === 'COMPLETED';
         const isS2Done = p.stage2_status === 'COMPLETED';
         const isFullyFinalized = isS1Done && isS2Done;
 
-        let areaHa = '0.00';
-        try {
-            if (p.coordinates && p.coordinates.length >= 3) {
-                const cl = [...p.coordinates, p.coordinates[0]];
-                areaHa = (turf.area(turf.polygon([cl])) / 10000).toFixed(2);
-            }
-        } catch(e) {}
+        const areaHa = p.cached_area_ha || (p.area_ha ? Number(p.area_ha).toFixed(2) : '0.00');
 
         const bType = getBoundaryType(p.name);
         const badgeHtml = bType === 'RL' ? 
@@ -3730,7 +3808,7 @@ function renderAdminBoundaryCards(list) {
 
         const tr = document.createElement('tr');
         tr.innerHTML = `
-            <td style="text-align: center; color: #64748b; font-weight: 700;">${idx + 1}</td>
+            <td style="text-align: center; color: #64748b; font-weight: 700;">${globalIdx}</td>
             <td>
                 <div style="display: flex; align-items: center; gap: 8px;">
                     ${badgeHtml}
@@ -3772,8 +3850,62 @@ function renderAdminBoundaryCards(list) {
                 </div>
             </td>
         `;
-        tbody.appendChild(tr);
+        fragment.appendChild(tr);
     });
+
+    tbody.appendChild(fragment);
+    renderPaginationUI(total, startIdx + 1, endIdx, totalPages);
+}
+
+function renderPaginationUI(total, from, to, totalPages) {
+    const rangeInfo = document.getElementById('adminPaginationRangeInfo');
+    if (rangeInfo) {
+        if (total === 0) {
+            rangeInfo.textContent = '';
+        } else {
+            rangeInfo.textContent = `(Showing ${from}–${to} of ${total} | Page ${adminCurrentPage} of ${totalPages})`;
+        }
+    }
+
+    const htmlControls = `
+        <div style="display: flex; align-items: center; gap: 4px;">
+            <button type="button" class="btn-page-nav" onclick="changeAdminPage(1)" ${adminCurrentPage === 1 ? 'disabled style="opacity:0.35; cursor:not-allowed;"' : ''} title="First Page">
+                <i class="fa-solid fa-angles-left"></i>
+            </button>
+            <button type="button" class="btn-page-nav" onclick="changeAdminPage(${adminCurrentPage - 1})" ${adminCurrentPage === 1 ? 'disabled style="opacity:0.35; cursor:not-allowed;"' : ''} title="Previous Page">
+                <i class="fa-solid fa-chevron-left"></i>
+            </button>
+            <span style="font-size: 11px; color: #f1f5f9; padding: 0 6px; font-weight: 600;">Page ${adminCurrentPage} / ${totalPages || 1}</span>
+            <button type="button" class="btn-page-nav" onclick="changeAdminPage(${adminCurrentPage + 1})" ${adminCurrentPage >= totalPages ? 'disabled style="opacity:0.35; cursor:not-allowed;"' : ''} title="Next Page">
+                <i class="fa-solid fa-chevron-right"></i>
+            </button>
+            <button type="button" class="btn-page-nav" onclick="changeAdminPage(${totalPages})" ${adminCurrentPage >= totalPages ? 'disabled style="opacity:0.35; cursor:not-allowed;"' : ''} title="Last Page">
+                <i class="fa-solid fa-angles-right"></i>
+            </button>
+        </div>
+        <div style="display: flex; align-items: center; gap: 6px; font-size: 11px; color: #cbd5e1;">
+            <span>Rows:</span>
+            <select class="admin-page-select" onchange="changeAdminPageSize(this.value)">
+                <option value="50" ${adminPageSize === 50 ? 'selected' : ''}>50</option>
+                <option value="100" ${adminPageSize === 100 ? 'selected' : ''}>100</option>
+                <option value="250" ${adminPageSize === 250 ? 'selected' : ''}>250</option>
+                <option value="ALL" ${adminPageSize === 'ALL' ? 'selected' : ''}>All</option>
+            </select>
+        </div>
+    `;
+
+    const topBar = document.getElementById('adminPaginationTop');
+    if (topBar) topBar.innerHTML = htmlControls;
+
+    const bottomBar = document.getElementById('adminPaginationBottom');
+    if (bottomBar) {
+        bottomBar.innerHTML = `
+            <div style="font-size: 11.5px; color: #94a3b8;">
+                Showing <b style="color:#38bdf8;">${total === 0 ? 0 : from}</b> to <b style="color:#38bdf8;">${to}</b> of <b style="color:#f8fafc;">${total}</b> boundaries
+            </div>
+            ${htmlControls}
+        `;
+    }
 }
 
 window.deleteAdminBoundary = async function(polyId) {
@@ -4092,6 +4224,12 @@ window.openAdminCompareModal = async function(polyId) {
     setTimeout(() => {
         initAuditCompareMap(poly, baseCoords, s1Coords, s2Coords);
     }, 80);
+    setTimeout(() => {
+        if (auditCompareMapInstance) auditCompareMapInstance.invalidateSize();
+    }, 250);
+    setTimeout(() => {
+        if (auditCompareMapInstance) auditCompareMapInstance.invalidateSize();
+    }, 550);
 };
 
 function initAuditCompareMap(poly, baseCoords, s1Coords, s2Coords) {

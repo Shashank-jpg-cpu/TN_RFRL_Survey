@@ -133,37 +133,40 @@ module.exports = async function handler(req, res) {
                     return res.status(400).json({ success: false, error: 'Missing sessionKey or deviceId' });
                 }
 
+                const isForce = (force === true || force === 'true' || force === 1 || force === '1');
                 const currentSession = store.active_sessions[sessionKey];
 
-                if (currentSession && currentSession.deviceId !== deviceId && (now - (currentSession.lastHeartbeat || 0) < SESSION_TIMEOUT_MS) && !force) {
+                if (currentSession && currentSession.deviceId !== deviceId && (now - (currentSession.lastHeartbeat || 0) < SESSION_TIMEOUT_MS) && !isForce) {
                     return res.status(200).json({
                         success: false,
                         code: 'ALREADY_LOGGED_IN',
                         deviceType: currentSession.deviceType || 'Another Device',
                         lastActive: currentSession.lastHeartbeat,
-                        message: `Access Blocked: This portal is currently active on ${currentSession.deviceType || 'another device'}. Only 1 active login is allowed at a time.`
+                        message: 'Access Blocked: This portal is currently active on ' + (currentSession.deviceType || 'another device') + '. Only 1 active login is allowed at a time.'
                     });
                 }
 
-                // Grant session to this device
+                // Grant / Overwrite session immediately (1-click instant takeover)
                 store.active_sessions[sessionKey] = {
                     deviceId: deviceId,
                     deviceType: deviceType || 'Unknown Device',
                     lastHeartbeat: now,
-                    loginTime: now
+                    loginTime: now,
+                    isForced: isForce
                 };
 
-                await putMasterStore(store);
+                // Asynchronous background persistence (do not delay response)
+                putMasterStore(store).catch(function(err) { console.warn('Background master put error:', err.message); });
 
                 return res.status(200).json({
                     success: true,
-                    message: 'Exclusive portal session granted',
+                    message: isForce ? 'Previous device disconnected & exclusive session granted' : 'Exclusive portal session granted',
                     session: store.active_sessions[sessionKey]
                 });
             }
 
             // -------------------------------------------------------------
-            // ACTION 2: HEARTBEAT
+            // ACTION 2: HEARTBEAT (Lightweight in-memory update)
             // -------------------------------------------------------------
             if (action === 'heartbeat') {
                 const { sessionKey, deviceId, deviceType } = body;
@@ -180,14 +183,13 @@ module.exports = async function handler(req, res) {
                         lastHeartbeat: now,
                         loginTime: currentSession ? currentSession.loginTime : now
                     };
-                    await putMasterStore(store);
                     return res.status(200).json({ success: true });
                 } else if (now - (currentSession.lastHeartbeat || 0) < SESSION_TIMEOUT_MS) {
                     return res.status(200).json({
                         success: false,
                         code: 'SESSION_TERMINATED',
                         deviceType: currentSession.deviceType || 'Another Device',
-                        message: `Logged out: Session was opened on ${currentSession.deviceType || 'another device'}.`
+                        message: 'Logged out: Session was opened on ' + (currentSession.deviceType || 'another device') + '.'
                     });
                 } else {
                     store.active_sessions[sessionKey] = {
@@ -196,7 +198,6 @@ module.exports = async function handler(req, res) {
                         lastHeartbeat: now,
                         loginTime: now
                     };
-                    await putMasterStore(store);
                     return res.status(200).json({ success: true });
                 }
             }
@@ -209,7 +210,7 @@ module.exports = async function handler(req, res) {
                 if (sessionKey && store.active_sessions[sessionKey]) {
                     if (!deviceId || store.active_sessions[sessionKey].deviceId === deviceId) {
                         delete store.active_sessions[sessionKey];
-                        await putMasterStore(store);
+                        putMasterStore(store).catch(function(err) {});
                     }
                 }
                 return res.status(200).json({ success: true, message: 'Session released successfully' });

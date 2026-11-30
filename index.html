@@ -32,7 +32,7 @@
     <script>
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {
-                navigator.serviceWorker.register('sw.js?v=26').then(reg => {
+                navigator.serviceWorker.register('sw.js?v=29').then(reg => {
                     reg.update();
                 }).catch(err => console.log('SW reg error:', err));
             });
@@ -219,8 +219,11 @@
                     </button>
                 </div>
 
-                <div class="matrix-table-count-bar">
-                    <span>Showing <b id="adminFilteredCount" class="text-cyan">0</b> Boundaries</span>
+                <div class="matrix-table-count-bar" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                    <div>
+                        <span>Showing <b id="adminFilteredCount" class="text-cyan">0</b> Boundaries <span id="adminPaginationRangeInfo" style="color: #94a3b8; font-size: 11px; margin-left: 6px;"></span></span>
+                    </div>
+                    <div id="adminPaginationTop" style="display: flex; align-items: center; gap: 6px;"></div>
                 </div>
 
                 <div class="admin-table-container">
@@ -239,10 +242,12 @@
                             </tr>
                         </thead>
                         <tbody id="adminBoundariesTableBody">
-                            <!-- Populated dynamically -->
+                            <!-- Populated dynamically with high-speed pagination -->
                         </tbody>
                     </table>
                 </div>
+
+                <div id="adminPaginationBottom" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; padding: 8px 12px; background: rgba(15, 23, 42, 0.75); border: 1px solid rgba(148, 163, 184, 0.15); border-radius: 6px;"></div>
             </div>
 
             <!-- TAB 2: UPLOAD MASTER KML TO DIVISION -->
