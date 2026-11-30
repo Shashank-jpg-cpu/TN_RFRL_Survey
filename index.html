@@ -34,7 +34,7 @@
     <script>
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {
-                navigator.serviceWorker.register('sw.js?v=40').then(reg => {
+                navigator.serviceWorker.register('sw.js?v=41').then(reg => {
                     reg.update();
                 }).catch(err => console.log('SW reg error:', err));
             });
@@ -1083,8 +1083,8 @@
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="tn_offline_basemap.js"></script>
     <script src="tn_divisions_ranges.js"></script>
-    <script src="db.js"></script>
-    <script src="app.js"></script>
+    <script src="db.js?v=41"></script>
+    <script src="app.js?v=41"></script>
     <!-- Mobile App Installation Guide Modal -->
     <div id="installGuideModal" class="custom-modal" style="display: none;">
         <div class="modal-content rtk-modal-content">

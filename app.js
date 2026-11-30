@@ -3658,31 +3658,47 @@ function extractBoundaryCoordinatesFromFile(text, fileName) {
 async function batchImportPlacemarks(placemarks, targetDiv, targetRange) {
     if (!placemarks || placemarks.length === 0) return;
     const nowIso = new Date().toISOString();
+    const allPolys = await window.surveyDB.getAll('polygons');
     const toSave = [];
 
     placemarks.forEach((pm, idx) => {
         const cleanName = (pm.name || `Boundary_${idx + 1}`).trim();
         const bType = getBoundaryType(cleanName);
-        toSave.push({
-            id: `RF_${targetDiv.replace(/[^a-zA-Z0-9]/g, '_')}_${Date.now()}_${idx}`,
-            name: cleanName,
-            division: targetDiv,
-            range: targetRange,
-            type: bType,
-            status: 'OFFICIAL',
-            stage: 'STAGE_1_PENDING',
-            stage1_status: 'PENDING',
-            stage2_status: 'PENDING',
-            originalCoordinates: JSON.parse(JSON.stringify(pm.coordinates)),
-            coordinates: pm.coordinates,
-            stage1Coordinates: null,
-            stage2Coordinates: null,
-            flaggedVertices: [],
-            uploaded_by: 'ADMIN',
-            uploaded_at: nowIso,
-            created_at: nowIso,
-            updated_at: nowIso
-        });
+
+        const existing = (allPolys || []).find(p => 
+            (p.division || '').toLowerCase().trim() === targetDiv.toLowerCase().trim() &&
+            (p.name || '').toLowerCase().trim() === cleanName.toLowerCase().trim()
+        );
+
+        if (existing) {
+            existing.range = targetRange;
+            existing.type = bType;
+            existing.coordinates = pm.coordinates;
+            existing.originalCoordinates = JSON.parse(JSON.stringify(pm.coordinates));
+            existing.updated_at = nowIso;
+            toSave.push(existing);
+        } else {
+            toSave.push({
+                id: `RF_${targetDiv.replace(/[^a-zA-Z0-9]/g, '_')}_${Date.now()}_${idx}`,
+                name: cleanName,
+                division: targetDiv,
+                range: targetRange,
+                type: bType,
+                status: 'OFFICIAL',
+                stage: 'STAGE_1_PENDING',
+                stage1_status: 'PENDING',
+                stage2_status: 'PENDING',
+                originalCoordinates: JSON.parse(JSON.stringify(pm.coordinates)),
+                coordinates: pm.coordinates,
+                stage1Coordinates: null,
+                stage2Coordinates: null,
+                flaggedVertices: [],
+                uploaded_by: 'ADMIN',
+                uploaded_at: nowIso,
+                created_at: nowIso,
+                updated_at: nowIso
+            });
+        }
     });
 
     if (window.surveyDB && window.surveyDB.bulkPut) {
@@ -3693,8 +3709,11 @@ async function batchImportPlacemarks(placemarks, targetDiv, targetRange) {
         }
     }
 
-    // Refresh memory cache
-    adminAllPolygonsCache = [...toSave, ...adminAllPolygonsCache];
+    // Refresh memory cache with strict deduplication by division:::name
+    const savedKeyMap = new Map();
+    toSave.forEach(p => savedKeyMap.set(`${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}`, p));
+    const retained = adminAllPolygonsCache.filter(p => !savedKeyMap.has(`${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}`));
+    adminAllPolygonsCache = [...toSave, ...retained];
     updateAdminKpiCounts();
     filterAdminBoundaries();
 
@@ -3869,7 +3888,11 @@ window.handleAdminKmlFileUpload = async function(e) {
 
     await window.surveyDB.put('polygons', polyToSave);
 
-    const idx = adminAllPolygonsCache.findIndex(p => p.id === polyToSave.id);
+    const targetKey = `${(polyToSave.division || '').toLowerCase().trim()}:::${(polyToSave.name || '').toLowerCase().trim()}`;
+    const idx = adminAllPolygonsCache.findIndex(p => 
+        p.id === polyToSave.id || 
+        `${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}` === targetKey
+    );
     if (idx >= 0) {
         adminAllPolygonsCache[idx] = polyToSave;
     } else {
@@ -4031,7 +4054,18 @@ window.filterAdminBoundaries = function() {
         );
     }
 
-    adminFilteredList = list;
+    // Deduplicate by division:::name so UI table can NEVER display duplicates
+    const seenPolyKeys = new Set();
+    const dedupedList = [];
+    for (const p of list) {
+        const k = `${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}`;
+        if (!seenPolyKeys.has(k)) {
+            seenPolyKeys.add(k);
+            dedupedList.push(p);
+        }
+    }
+
+    adminFilteredList = dedupedList;
     adminCurrentPage = 1;
 
     const countEl = document.getElementById('adminFilteredCount');
@@ -4206,8 +4240,12 @@ window.deleteAdminBoundary = async function(polyId) {
     }
 
     try {
+        const targetKey = `${(boundaryDiv || '').toLowerCase().trim()}:::${(boundaryName || '').toLowerCase().trim()}`;
         // 1. Immediately remove from local cache and refresh Admin UI table & KPIs
-        adminAllPolygonsCache = adminAllPolygonsCache.filter(p => p.id !== polyId);
+        adminAllPolygonsCache = adminAllPolygonsCache.filter(p => 
+            p.id !== polyId && 
+            `${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}` !== targetKey
+        );
         updateAdminKpiCounts();
         filterAdminBoundaries();
 

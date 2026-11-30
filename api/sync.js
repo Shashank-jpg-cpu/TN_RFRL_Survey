@@ -1,6 +1,8 @@
 // api/sync.js - Universal Master Cloud Sync Engine for ALL 51 TN Forest Divisions
 // Ultra-Reliable High-Speed Persistent Cloud Database for Boundaries, Staff, Revisions & Sessions
 
+const zlib = require('zlib');
+
 const JSTASH_READ_URL = 'https://j.jstash.app/Himsc1yr2Ug6G6pQkGUv3w';
 const JSTASH_PUT_URL = 'https://api.jstash.app/v1/bins/Himsc1yr2Ug6G6pQkGUv3w';
 const JSTASH_TOKEN = 'Bearer js_edit_7uPwJl6a1zEgoxLXTBZzjHvX0-pzP6y6YoTZenDW9hA';
@@ -52,8 +54,17 @@ async function fetchMasterStore() {
             cache: 'no-store'
         });
         if (res.ok) {
-            const d = await res.json();
+            let d = await res.json();
             if (d && typeof d === 'object') {
+                // If cloud data is compressed via deflate-base64
+                if (d.compressed && d.data) {
+                    try {
+                        const inflated = zlib.inflateSync(Buffer.from(d.data, 'base64')).toString('utf-8');
+                        d = JSON.parse(inflated);
+                    } catch(err) {
+                        console.error('Failed to inflate compressed store from JStash:', err.message);
+                    }
+                }
                 const store = {
                     users: Array.isArray(d.users) ? d.users : (memoryStore ? memoryStore.users : DEFAULT_STORE.users),
                     polygons: Array.isArray(d.polygons) ? d.polygons : (memoryStore ? memoryStore.polygons : []),
@@ -81,19 +92,63 @@ async function putMasterStore(data) {
         data.last_synced = new Date().toISOString();
         memoryStore = data;
 
-        const payloadStr = JSON.stringify(data);
+        // Clean coordinate precision to 6 decimals (centimeter accuracy) & strip redundant duplicate originalCoordinates
+        if (data.polygons && Array.isArray(data.polygons)) {
+            data.polygons.forEach(p => {
+                if (p && Array.isArray(p.coordinates)) {
+                    p.coordinates = p.coordinates.map(c => [
+                        Number(Number(c[0]).toFixed(6)),
+                        Number(Number(c[1]).toFixed(6))
+                    ]);
+                }
+                delete p.originalCoordinates;
+            });
+        }
+
+        const rawStr = JSON.stringify(data);
+        let payloadToSend;
+
+        // Compress whenever polygons exist or payload > 20 KB
+        if (rawStr.length > 20000 || (data.polygons && data.polygons.length > 0)) {
+            const deflated = zlib.deflateSync(rawStr, { level: 9 });
+            const b64 = deflated.toString('base64');
+            const wrapper = {
+                compressed: true,
+                encoding: 'deflate-base64',
+                version: 2,
+                poly_count: (data.polygons || []).length,
+                polygons_summary: (data.polygons || []).map(p => ({
+                    id: p.id,
+                    name: p.name,
+                    division: p.division,
+                    range: p.range,
+                    cairns: (p.coordinates || []).length,
+                    stage1_status: p.stage1_status || 'PENDING',
+                    stage2_status: p.stage2_status || 'PENDING'
+                })),
+                data: b64,
+                last_synced: data.last_synced
+            };
+            payloadToSend = JSON.stringify(wrapper);
+        } else {
+            payloadToSend = rawStr;
+        }
 
         // Primary: Update jstash master bin
         const res = await fetch(JSTASH_PUT_URL, {
             method: 'PUT',
             headers: JSTASH_HEADERS,
-            body: payloadStr
+            body: payloadToSend
         });
+
+        if (!res.ok) {
+            console.error('JStash PUT error status:', res.status, await res.text());
+        }
 
         // Background secondary backup to ntfy.sh (fire and forget)
         fetch(NTFY_BACKUP_URL, {
             method: 'POST',
-            body: payloadStr
+            body: payloadToSend
         }).catch(() => {});
 
         return res.ok;
@@ -339,15 +394,14 @@ module.exports = async function handler(req, res) {
             }
             store.pending_surveys = Array.from(survMap.values());
 
-            // Purge any corrupted dummy test polygons (e.g. dummy test Papanasam with < 10 cairns)
-            store.polygons = (store.polygons || []).filter(p => !(p.name === 'Papanasam_RF' && (p.coordinates || []).length < 10));
+            // Purge any corrupted dummy test polygons with < 10 cairns
+            store.polygons = (store.polygons || []).filter(p => (p && p.coordinates && p.coordinates.length >= 10));
             if (body.polygons && Array.isArray(body.polygons)) {
-                body.polygons = body.polygons.filter(p => !(p.name === 'Papanasam_RF' && (p.coordinates || []).length < 10));
+                body.polygons = body.polygons.filter(p => (p && p.coordinates && p.coordinates.length >= 10));
             }
 
             // 4. Merge polygons: strictly prevent duplicate RFs by division + name (overwrite existing)
             const polyByNameMap = new Map();
-
             const makePolyKey = (p) => `${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}`;
 
             (store.polygons || []).forEach(p => {
@@ -369,7 +423,8 @@ module.exports = async function handler(req, res) {
 
             if (body.polygons && Array.isArray(body.polygons)) {
                 body.polygons.forEach(p => {
-                    if (p && p.id && !delPolySet.has(p.id)) {
+                    if (p && p.id) {
+                        delPolySet.delete(p.id); // Re-uploaded polygon revokes any old tombstone
                         const key = makePolyKey(p);
                         const existing = polyByNameMap.get(key);
                         if (!existing) {
@@ -379,7 +434,7 @@ module.exports = async function handler(req, res) {
                             const inTime = p.updated_at ? new Date(p.updated_at).getTime() : (p.created_at ? new Date(p.created_at).getTime() : 0);
                             const exCairns = (existing.coordinates || []).length;
                             const inCairns = (p.coordinates || []).length;
-                            if (inCairns > exCairns || inTime >= existTime) {
+                            if (inCairns >= exCairns || inTime >= existTime) {
                                 p.id = existing.id; // Keep canonical ID, overwrite data
                                 polyByNameMap.set(key, p);
                             }

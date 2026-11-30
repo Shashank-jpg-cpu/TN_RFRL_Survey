@@ -310,9 +310,26 @@ class SurveyDB {
 
     async fetchDirectCloud() {
         try {
-            const res = await fetch('https://j.jstash.app/Himsc1yr2Ug6G6pQkGUv3w', { cache: 'no-store' });
+            const res = await fetch('https://j.jstash.app/Himsc1yr2Ug6G6pQkGUv3w?_t=' + Date.now(), { cache: 'no-store' });
             if (res.ok) {
-                return await res.json();
+                const d = await res.json();
+                if (d && d.compressed && d.data) {
+                    try {
+                        const bin = atob(d.data);
+                        const u8 = new Uint8Array(bin.length);
+                        for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+                        const ds = new DecompressionStream('deflate');
+                        const writer = ds.writable.getWriter();
+                        writer.write(u8);
+                        writer.close();
+                        const r = new Response(ds.readable);
+                        const text = await r.text();
+                        return JSON.parse(text);
+                    } catch(err) {
+                        console.warn('Browser DecompressionStream fallback to /api/sync:', err);
+                    }
+                }
+                return d;
             }
         } catch (e) {
             console.warn('fetchDirectCloud error:', e.message);
@@ -563,6 +580,9 @@ class SurveyDB {
 
                 for (const p of cloudData.polygons) {
                     if (p && p.id && !delSet.has(p.id)) {
+                        if (!p.originalCoordinates && p.coordinates) {
+                            p.originalCoordinates = JSON.parse(JSON.stringify(p.coordinates));
+                        }
                         const k = `${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}`;
                         const local = localKeyMap.get(k);
                         if (!local) {
@@ -573,7 +593,7 @@ class SurveyDB {
                             const localCairns = (local.coordinates || []).length;
                             const cloudCairns = (p.coordinates || []).length;
 
-                            if (cloudCairns > localCairns || cloudTime > localTime) {
+                            if (cloudCairns >= localCairns || cloudTime >= localTime) {
                                 p.id = local.id;
                                 toUpsert.push(p);
                             }
@@ -708,12 +728,26 @@ class SurveyDB {
         const polygons = await this.getAll('polygons');
         const pending_surveys = await this.getAll('pending_surveys');
 
+        const cleanPolygons = (polygons || []).map(p => {
+            const copy = { ...p };
+            if (Array.isArray(copy.coordinates)) {
+                copy.coordinates = copy.coordinates.map(c => [
+                    Number(Number(c[0]).toFixed(6)),
+                    Number(Number(c[1]).toFixed(6))
+                ]);
+            }
+            delete copy.originalCoordinates;
+            return copy;
+        });
+
+        const currentUser = this.getCurrentUser();
         const allDelPolyIds = options.deletedPolygonId ? [options.deletedPolygonId] : [];
 
         const payload = {
             action: 'sync_data',
+            sender_role: currentUser ? currentUser.role : 'ADMIN',
             users: users,
-            polygons: polygons,
+            polygons: cleanPolygons,
             pending_surveys: pending_surveys,
             deleted_survey_ids: options.deletedSurveyId ? [options.deletedSurveyId] : [],
             deleted_polygon_ids: allDelPolyIds,
