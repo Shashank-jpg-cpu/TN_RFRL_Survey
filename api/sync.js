@@ -271,6 +271,16 @@ module.exports = async function handler(req, res) {
                 ...(body.deletedPolygonId ? [body.deletedPolygonId] : [])
             ];
             incomingDelIds.forEach(id => delPolySet.add(id));
+
+            // Any polygon actively submitted in body.polygons takes priority over old deleted tombstones
+            if (body.polygons && Array.isArray(body.polygons)) {
+                body.polygons.forEach(p => {
+                    if (p && p.id && (!body.deletedPolygonId || p.id !== body.deletedPolygonId)) {
+                        delPolySet.delete(p.id);
+                    }
+                });
+            }
+
             store.deleted_polygon_ids = Array.from(delPolySet);
             if (incomingDelIds.length > 0) {
                 store.polygons = (store.polygons || []).filter(p => p && p.id && !delPolySet.has(p.id));

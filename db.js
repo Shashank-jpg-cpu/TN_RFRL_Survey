@@ -688,6 +688,7 @@ class SurveyDB {
             if (res.ok) {
                 const json = await res.json();
                 if (json && json.data) {
+                    localStorage.removeItem('tn_deleted_polygons');
                     await this.applyCloudData(json.data);
                     return true;
                 }
