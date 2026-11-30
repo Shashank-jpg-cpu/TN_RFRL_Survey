@@ -3438,68 +3438,172 @@ window.switchAdminTab = function(tab) {
     }
 };
 
-function extractBoundaryCoordinatesFromFile(text, fileName) {
-    const isKml = (fileName || '').toLowerCase().endsWith('.kml') || text.includes('<kml') || text.includes('<coordinates');
-    if (isKml) {
-        let rawStr = '';
-        try {
-            const parser = new DOMParser();
-            const xml = parser.parseFromString(text, 'text/xml');
-            let nodes = xml.getElementsByTagNameNS('*', 'coordinates');
-            if (!nodes || nodes.length === 0) {
-                nodes = xml.getElementsByTagName('coordinates');
-            }
-            if (nodes && nodes.length > 0) {
-                for (let i = 0; i < nodes.length; i++) {
-                    const s = nodes[i].textContent.trim();
-                    if (s.length > rawStr.length) rawStr = s;
-                }
-            }
-        } catch(e) {}
-
-        if (!rawStr) {
-            const matches = text.matchAll(/<coordinates[^>]*>([\s\S]*?)<\/coordinates>/gi);
-            for (const m of matches) {
-                const s = (m[1] || '').trim();
-                if (s.length > rawStr.length) rawStr = s;
+// Universal Robust KML & GeoJSON Coordinate Extractor
+function extractCoordinatesFromKml(kmlText) {
+    if (!kmlText) return [];
+    
+    // Clean CDATA tags
+    const cleanText = kmlText.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+    
+    // 1. Find all <coordinates> blocks
+    const coordMatches = cleanText.matchAll(/<coordinates[^>]*>([\s\S]*?)<\/coordinates>/gi);
+    let bestCoords = [];
+    
+    for (const match of coordMatches) {
+        const block = match[1];
+        if (!block) continue;
+        
+        // Universal robust pair regex: matches (lon, lat) with optional altitude
+        // Handles arbitrary whitespace, newlines, and spaces after commas
+        const pairRegex = /([-+]?\d+(?:\.\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?)(?:\s*,\s*[-+]?\d+(?:\.\d+)?)?/g;
+        const coords = [];
+        let p;
+        while ((p = pairRegex.exec(block)) !== null) {
+            const lon = parseFloat(p[1]);
+            const lat = parseFloat(p[2]);
+            if (!isNaN(lon) && !isNaN(lat)) {
+                coords.push([Number(lon.toFixed(10)), Number(lat.toFixed(10))]);
             }
         }
-
-        if (rawStr) {
-            return rawStr.split(/\s+/).map(pair => {
-                const parts = pair.split(',');
-                if (parts.length >= 2) {
-                    const lon = parseFloat(parts[0]);
-                    const lat = parseFloat(parts[1]);
-                    if (!isNaN(lon) && !isNaN(lat)) {
-                        return [Number(lon.toFixed(10)), Number(lat.toFixed(10))];
-                    }
-                }
-                return null;
-            }).filter(Boolean);
+        
+        if (coords.length > bestCoords.length) {
+            bestCoords = coords;
         }
-    } else {
-        try {
-            const geo = JSON.parse(text);
-            let coords = null;
-            if (geo.type === 'FeatureCollection' && geo.features && geo.features.length > 0) {
-                for (const f of geo.features) {
-                    if (f.geometry && f.geometry.coordinates) {
-                        coords = f.geometry.type === 'MultiPolygon' ? f.geometry.coordinates[0][0] : f.geometry.coordinates[0];
-                        break;
-                    }
-                }
-            } else if (geo.type === 'Feature' && geo.geometry && geo.geometry.coordinates) {
-                coords = geo.geometry.type === 'MultiPolygon' ? geo.geometry.coordinates[0][0] : geo.geometry.coordinates[0];
-            } else if (geo.coordinates) {
-                coords = geo.type === 'MultiPolygon' ? geo.coordinates[0][0] : geo.coordinates[0];
-            }
-            if (coords && Array.isArray(coords)) {
-                return coords.map(c => [Number(Number(c[0]).toFixed(10)), Number(Number(c[1]).toFixed(10))]);
-            }
-        } catch(e) {}
     }
+    
+    // 2. Fallback to <gx:coord> (Google Earth extension format: "lon lat alt")
+    if (bestCoords.length < 3) {
+        const gxMatches = cleanText.matchAll(/<gx:coord[^>]*>([\s\S]*?)<\/gx:coord>/gi);
+        const gxCoords = [];
+        for (const gm of gxMatches) {
+            const str = (gm[1] || '').trim();
+            const parts = str.split(/\s+/);
+            if (parts.length >= 2) {
+                const lon = parseFloat(parts[0]);
+                const lat = parseFloat(parts[1]);
+                if (!isNaN(lon) && !isNaN(lat)) {
+                    gxCoords.push([Number(lon.toFixed(10)), Number(lat.toFixed(10))]);
+                }
+            }
+        }
+        if (gxCoords.length >= 3) {
+            bestCoords = gxCoords;
+        }
+    }
+    
+    return bestCoords;
+}
+
+function parseKmlAllPlacemarks(kmlText) {
+    if (!kmlText) return [];
+    const cleanText = kmlText.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+    const placemarkMatches = cleanText.matchAll(/<Placemark[^>]*>([\s\S]*?)<\/Placemark>/gi);
+    const placemarks = [];
+    
+    for (const pm of placemarkMatches) {
+        const block = pm[1];
+        let name = '';
+        const nameM = block.match(/<name[^>]*>([\s\S]*?)<\/name>/i);
+        if (nameM) name = nameM[1].trim();
+        
+        // Also check SimpleData if <name> is empty
+        if (!name) {
+            const simpleM = block.match(/<SimpleData\s+name=["'](?:RF_NAME|RNG_NAME|DN_NAME|NAME)["'][^>]*>([\s\S]*?)<\/SimpleData>/i);
+            if (simpleM) name = simpleM[1].trim();
+        }
+        
+        const coords = extractCoordinatesFromKml(block);
+        if (coords && coords.length >= 3) {
+            placemarks.push({
+                name: name || 'Boundary',
+                coordinates: coords
+            });
+        }
+    }
+    return placemarks;
+}
+
+function extractBoundaryCoordinatesFromFile(text, fileName) {
+    const isKml = (fileName || '').toLowerCase().endsWith('.kml') || (fileName || '').toLowerCase().endsWith('.kmz') || text.includes('<kml') || text.includes('<coordinates');
+    if (isKml) {
+        const coords = extractCoordinatesFromKml(text);
+        if (coords && coords.length >= 3) return coords;
+    }
+
+    // Try GeoJSON format
+    try {
+        const geo = JSON.parse(text);
+        let coords = null;
+        if (geo.type === 'FeatureCollection' && geo.features && geo.features.length > 0) {
+            for (const f of geo.features) {
+                if (f.geometry && f.geometry.coordinates) {
+                    coords = f.geometry.type === 'MultiPolygon' ? f.geometry.coordinates[0][0] : f.geometry.coordinates[0];
+                    break;
+                }
+            }
+        } else if (geo.type === 'Feature' && geo.geometry && geo.geometry.coordinates) {
+            coords = geo.geometry.type === 'MultiPolygon' ? geo.geometry.coordinates[0][0] : geo.geometry.coordinates[0];
+        } else if (geo.coordinates) {
+            coords = geo.type === 'MultiPolygon' ? geo.coordinates[0][0] : geo.coordinates[0];
+        }
+        if (coords && Array.isArray(coords)) {
+            return coords.map(c => [Number(Number(c[0]).toFixed(10)), Number(Number(c[1]).toFixed(10))]);
+        }
+    } catch(e) {}
+    
     return [];
+}
+
+async function batchImportPlacemarks(placemarks, targetDiv, targetRange) {
+    if (!placemarks || placemarks.length === 0) return;
+    const nowIso = new Date().toISOString();
+    const toSave = [];
+
+    placemarks.forEach((pm, idx) => {
+        const cleanName = (pm.name || `Boundary_${idx + 1}`).trim();
+        const bType = getBoundaryType(cleanName);
+        toSave.push({
+            id: `RF_${targetDiv.replace(/[^a-zA-Z0-9]/g, '_')}_${Date.now()}_${idx}`,
+            name: cleanName,
+            division: targetDiv,
+            range: targetRange,
+            type: bType,
+            status: 'OFFICIAL',
+            stage: 'STAGE_1_PENDING',
+            stage1_status: 'PENDING',
+            stage2_status: 'PENDING',
+            originalCoordinates: JSON.parse(JSON.stringify(pm.coordinates)),
+            coordinates: pm.coordinates,
+            stage1Coordinates: null,
+            stage2Coordinates: null,
+            flaggedVertices: [],
+            uploaded_by: 'ADMIN',
+            uploaded_at: nowIso,
+            created_at: nowIso,
+            updated_at: nowIso
+        });
+    });
+
+    if (window.surveyDB && window.surveyDB.bulkPut) {
+        await window.surveyDB.bulkPut('polygons', toSave);
+    } else {
+        for (const p of toSave) {
+            await window.surveyDB.put('polygons', p);
+        }
+    }
+
+    // Refresh memory cache
+    adminAllPolygonsCache = [...toSave, ...adminAllPolygonsCache];
+    updateAdminKpiCounts();
+    filterAdminBoundaries();
+
+    if (navigator.onLine && window.surveyDB && window.surveyDB.syncCloud) {
+        try { await window.surveyDB.syncCloud(); } catch(e) {}
+    }
+
+    showToastNotification(`✓ Successfully batch imported ${toSave.length} boundaries into ${targetDiv}!`);
+    alert(`Success! Imported all ${toSave.length} boundaries from master KML into ${targetDiv} Division (${targetRange} Range).`);
+    switchAdminTab('MONITOR');
 }
 
 window.handleAdminKmlFileUpload = async function(e) {
@@ -3509,28 +3613,113 @@ window.handleAdminKmlFileUpload = async function(e) {
     const targetDiv = document.getElementById('adminUploadDivisionSelect').value;
     const targetRange = document.getElementById('adminUploadRangeSelect').value;
     let bName = document.getElementById('adminUploadBoundaryName').value.trim();
-    if (!bName) bName = file.name.replace(/\.[^/.]+$/, "");
 
     if (!targetDiv) {
         alert('Please select a target Forest Division.');
+        e.target.value = '';
         return;
     }
     if (!targetRange) {
         alert('Please select a target Range.');
+        e.target.value = '';
         return;
     }
 
-    const text = await file.text();
-    const cleanCoords = extractBoundaryCoordinatesFromFile(text, file.name);
+    let text = '';
+
+    // Check if KMZ (Zip compressed archive)
+    const isKmzExt = (file.name || '').toLowerCase().endsWith('.kmz');
+    let isZip = isKmzExt;
+
+    try {
+        const headerBuf = await file.slice(0, 4).arrayBuffer();
+        const headerBytes = new Uint8Array(headerBuf);
+        if (headerBytes[0] === 0x50 && headerBytes[1] === 0x4B) { // 'PK' magic bytes
+            isZip = true;
+        }
+    } catch(err) {}
+
+    if (isZip) {
+        if (window.JSZip) {
+            try {
+                const zip = await JSZip.loadAsync(file);
+                let kmlFile = zip.file('doc.kml') || Object.values(zip.files).find(f => f.name.toLowerCase().endsWith('.kml'));
+                if (kmlFile) {
+                    text = await kmlFile.async('text');
+                } else {
+                    alert('KMZ Error: No .kml document found inside this KMZ archive.');
+                    e.target.value = '';
+                    return;
+                }
+            } catch(zipErr) {
+                alert(`Error unzipping KMZ file: ${zipErr.message}`);
+                e.target.value = '';
+                return;
+            }
+        } else {
+            alert('KMZ unzipper is loading. Please upload a .kml file or retry in a few seconds.');
+            e.target.value = '';
+            return;
+        }
+    } else {
+        text = await file.text();
+    }
+
+    // Parse all Placemarks found in KML
+    const placemarks = parseKmlAllPlacemarks(text);
+
+    let cleanCoords = [];
+    let cleanBName = bName;
+
+    if (placemarks.length > 0) {
+        if (bName) {
+            // Find placemark matching entered boundary name
+            const cleanQuery = bName.toLowerCase().replace(/[^a-z0-9]/g, '');
+            const matched = placemarks.find(p => {
+                const pClean = (p.name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+                return pClean === cleanQuery || pClean.includes(cleanQuery) || cleanQuery.includes(pClean);
+            });
+            if (matched) {
+                cleanCoords = matched.coordinates;
+                cleanBName = matched.name || bName;
+            } else {
+                cleanCoords = placemarks[0].coordinates;
+            }
+        } else if (placemarks.length === 1) {
+            cleanCoords = placemarks[0].coordinates;
+            cleanBName = placemarks[0].name && placemarks[0].name !== 'Boundary' ? placemarks[0].name : file.name.replace(/\.[^/.]+$/, "");
+        } else {
+            // Multiple placemarks found in master KML!
+            const previewNames = placemarks.slice(0, 5).map(p => p.name).join(', ') + (placemarks.length > 5 ? ` and ${placemarks.length - 5} more...` : '');
+            if (confirm(`Master KML contains ${placemarks.length} distinct boundaries:\n\n(${previewNames})\n\nWould you like to import ALL ${placemarks.length} boundaries into ${targetDiv} (${targetRange} Range)?`)) {
+                await batchImportPlacemarks(placemarks, targetDiv, targetRange);
+                e.target.value = '';
+                return;
+            } else {
+                cleanCoords = placemarks[0].coordinates;
+                cleanBName = placemarks[0].name;
+            }
+        }
+    }
+
+    // Generic fallback extraction
+    if (cleanCoords.length < 3) {
+        cleanCoords = extractBoundaryCoordinatesFromFile(text, file.name);
+    }
+
+    if (!cleanBName) {
+        cleanBName = file.name.replace(/\.[^/.]+$/, "");
+    }
 
     if (cleanCoords.length < 3) {
         alert('Invalid boundary file: Unable to extract at least 3 valid coordinates.\n\nPlease ensure your KML or GeoJSON contains a valid closed perimeter polygon.');
+        e.target.value = '';
         return;
     }
 
     const nowIso = new Date().toISOString();
-    const cleanBName = bName.trim();
-    const bType = getBoundaryType(cleanBName); // 'RF' or 'RL'
+    cleanBName = cleanBName.trim();
+    const bType = getBoundaryType(cleanBName);
 
     const allPolys = await window.surveyDB.getAll('polygons');
     const existing = allPolys.find(p => 
@@ -3577,10 +3766,8 @@ window.handleAdminKmlFileUpload = async function(e) {
         };
     }
 
-    // 1. Save locally in IndexedDB immediately
     await window.surveyDB.put('polygons', polyToSave);
 
-    // 2. Immediately update memory cache and KPI counters
     const idx = adminAllPolygonsCache.findIndex(p => p.id === polyToSave.id);
     if (idx >= 0) {
         adminAllPolygonsCache[idx] = polyToSave;
@@ -3590,7 +3777,6 @@ window.handleAdminKmlFileUpload = async function(e) {
     updateAdminKpiCounts();
     filterAdminBoundaries();
 
-    // 3. Immediately sync to cloud database and await so DFO and Field Staff receive it
     if (navigator.onLine && window.surveyDB && window.surveyDB.syncCloud) {
         try {
             await window.surveyDB.syncCloud();

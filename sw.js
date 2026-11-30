@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tn-forest-survey-v29';
+const CACHE_NAME = 'tn-forest-survey-v30';
 const TILE_CACHE = 'tn-forest-tiles-v2';
 
 const ASSETS_TO_CACHE = [
@@ -12,7 +12,8 @@ const ASSETS_TO_CACHE = [
   './manifest.json',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
-  'https://cdn.jsdelivr.net/npm/@turf/turf@6/turf.min.js'
+  'https://cdn.jsdelivr.net/npm/@turf/turf@6/turf.min.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js'
 ];
 
 const TRANSPARENT_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAAElFTkSuQmCC';

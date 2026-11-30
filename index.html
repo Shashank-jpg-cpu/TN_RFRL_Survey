@@ -16,6 +16,8 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" />
     <!-- Turf.js -->
     <script src="https://cdn.jsdelivr.net/npm/@turf/turf@6/turf.min.js"></script>
+    <!-- JSZip for KMZ & Zipped KML Support -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 
     <script>
         // Synchronous active session check (guarantees zero login screen flicker on refresh)
@@ -32,7 +34,7 @@
     <script>
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {
-                navigator.serviceWorker.register('sw.js?v=29').then(reg => {
+                navigator.serviceWorker.register('sw.js?v=30').then(reg => {
                     reg.update();
                 }).catch(err => console.log('SW reg error:', err));
             });
@@ -281,8 +283,8 @@
                             <label for="adminKmlFileInput" class="btn-primary btn-lg" style="cursor: pointer; display: inline-flex; align-items: center; gap: 8px;">
                                 <i class="fa-solid fa-file-import"></i> Choose Master KML / GeoJSON File
                             </label>
-                            <input type="file" id="adminKmlFileInput" accept=".kml,.geojson,.json" style="display: none;" onchange="handleAdminKmlFileUpload(event)">
-                            <div style="font-size: 11.5px; color: #94a3b8; margin-top: 8px;">Accepts official .kml, .geojson, .json cadastral perimeter files</div>
+                            <input type="file" id="adminKmlFileInput" accept=".kml,.kmz,.geojson,.json" style="display: none;" onchange="handleAdminKmlFileUpload(event)">
+                            <div style="font-size: 11.5px; color: #94a3b8; margin-top: 8px;">Accepts official .kml, .kmz (Google Earth), .geojson, .json perimeter files</div>
                         </div>
                     </div>
                 </div>
