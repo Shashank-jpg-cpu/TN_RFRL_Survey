@@ -729,10 +729,14 @@ class SurveyDB {
                 if (json && json.data) {
                     localStorage.removeItem('tn_deleted_polygons');
                     await this.applyCloudData(json.data);
-                    return true;
+                    return { success: true, count: (json.data.polygons || []).length };
                 }
+            } else {
+                console.warn('syncCloud POST error status:', res.status);
             }
-        } catch (e) {}
+        } catch (e) {
+            console.warn('syncCloud fetch error:', e);
+        }
 
         // Fallback: Direct Cloud Storage Update & Merge
         try {

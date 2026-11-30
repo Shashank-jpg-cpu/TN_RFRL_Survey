@@ -3192,8 +3192,12 @@ window.handleGlobalForceRefresh = async function() {
             });
         }
 
+        let syncCount = 0;
         if (window.surveyDB && window.surveyDB.syncCloud) {
-            await window.surveyDB.syncCloud();
+            const syncRes = await window.surveyDB.syncCloud();
+            if (syncRes && syncRes.count !== undefined) {
+                syncCount = syncRes.count;
+            }
         }
 
         const user = window.surveyDB ? window.surveyDB.getCurrentUser() : null;
@@ -3213,6 +3217,7 @@ window.handleGlobalForceRefresh = async function() {
             }
         } else if (user && user.role === 'ADMIN') {
             await loadAdminDashboard();
+            syncCount = adminAllPolygonsCache ? adminAllPolygonsCache.length : syncCount;
         } else if (user && user.role === 'FIELD_OFFICER') {
             await loadFieldAssignedBoundaries(false);
             if (fieldActiveBoundaryData && fieldActiveBoundaryData.id) {
@@ -3231,7 +3236,7 @@ window.handleGlobalForceRefresh = async function() {
             if (typeof populateLoginDivisions === 'function') populateLoginDivisions();
         }
 
-        showToastNotification('✓ Database refreshed! All 51 divisions updated from Cloud.');
+        showToastNotification(`✓ Cloud Sync Complete! ${syncCount} boundaries live & updated.`);
     } catch (err) {
         console.warn('Force refresh error:', err);
         showToastNotification('Cloud sync complete.');
