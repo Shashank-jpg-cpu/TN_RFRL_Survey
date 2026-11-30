@@ -44,7 +44,7 @@ const DEFAULT_STORE = {
 
 async function fetchMasterStore() {
     try {
-        const res = await fetch(JSTASH_READ_URL, {
+        const res = await fetch(`${JSTASH_READ_URL}?_t=${Date.now()}`, {
             headers: {
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
                 'Accept': 'application/json'

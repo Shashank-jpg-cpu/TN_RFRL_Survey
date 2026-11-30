@@ -53,8 +53,8 @@ class SurveyDB {
                 await this.seedDemoData();
                 if (navigator.onLine) {
                     try {
-                        const u = this.getCurrentUser();
-                        if (u && u.role === 'ADMIN') {
+                        const localPolys = await this.getAll('polygons');
+                        if (localPolys && localPolys.length > 0) {
                             await this.syncCloud();
                         } else {
                             await this.pullFromCloud();
