@@ -156,7 +156,7 @@ module.exports = async function handler(req, res) {
                 };
 
                 // Asynchronous background persistence (do not delay response)
-                putMasterStore(store).catch(function(err) { console.warn('Background master put error:', err.message); });
+                await putMasterStore(store);
 
                 return res.status(200).json({
                     success: true,
@@ -183,6 +183,7 @@ module.exports = async function handler(req, res) {
                         lastHeartbeat: now,
                         loginTime: currentSession ? currentSession.loginTime : now
                     };
+                    await putMasterStore(store);
                     return res.status(200).json({ success: true });
                 } else if (now - (currentSession.lastHeartbeat || 0) < SESSION_TIMEOUT_MS) {
                     return res.status(200).json({

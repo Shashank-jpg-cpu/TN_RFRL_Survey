@@ -783,19 +783,39 @@ class SurveyDB {
         const cleanUser = (username || '').trim().toLowerCase();
         const cleanPass = (password || '').trim();
 
-        // 1. MASTER ADMIN AUTHENTICATION (All 51 Divisions & Ranges)
+        // 1. MASTER ADMIN AUTHENTICATION (All 51 Divisions & Ranges - Enforce Single Active Device)
         const adminExpectedPass = (window.TN_ADMIN_CREDENTIALS && window.TN_ADMIN_CREDENTIALS.password) ? window.TN_ADMIN_CREDENTIALS.password : 'TNForest#Admin$2026!Master';
         if (cleanUser === 'admin' && cleanPass === adminExpectedPass) {
+            const sessionKey = 'ADMIN_MASTER';
+
+            if (!force) {
+                const sessionStatus = await this.acquireSession(sessionKey, false);
+                if (sessionStatus && !sessionStatus.success && sessionStatus.code === 'ALREADY_LOGGED_IN') {
+                    return {
+                        blocked: true,
+                        sessionKey: sessionKey,
+                        deviceType: sessionStatus.deviceType || 'Another Device',
+                        message: 'Admin portal is already actively open on ' + (sessionStatus.deviceType || 'another device') + '. Only 1 active login is allowed at a time.'
+                    };
+                }
+            } else {
+                await this.acquireSession(sessionKey, true);
+            }
+
             const session = {
                 division: 'All Divisions',
                 role: 'ADMIN',
                 range: null,
                 username: 'admin',
                 name: 'State Forest Admin',
-                sessionKey: 'ADMIN_MASTER',
+                sessionKey: sessionKey,
                 login_time: new Date().toISOString()
             };
             localStorage.setItem('tn_forest_survey_session_v4', JSON.stringify(session));
+            this.startHeartbeat(sessionKey);
+            if (force && navigator.onLine) {
+                this.syncCloud().catch(function(e) {});
+            }
             return session;
         }
 

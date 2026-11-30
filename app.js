@@ -664,8 +664,8 @@ async function setupDfoPortal() {
     if (mainContainer) mainContainer.style.display = 'flex';
 
     // Cleanly pull latest cloud database once upon login
-    if (navigator.onLine && window.surveyDB && window.surveyDB.pullFromCloud) {
-        try { await window.surveyDB.pullFromCloud(); } catch(e) {}
+    if (navigator.onLine && window.surveyDB && window.surveyDB.syncCloud) {
+        try { await window.surveyDB.syncCloud(); } catch(e) {}
     }
     document.getElementById('dfoPanel').style.display = 'block';
     if (document.getElementById('adminPanel')) document.getElementById('adminPanel').style.display = 'none';
@@ -2103,8 +2103,8 @@ window.manualSyncFieldAssignedBoundaries = async function() {
     const icon = document.getElementById('fieldSyncIcon');
     if (icon) icon.classList.add('fa-spin');
     try {
-        if (window.surveyDB && window.surveyDB.pullFromCloud) {
-            await window.surveyDB.pullFromCloud();
+        if (window.surveyDB && window.surveyDB.syncCloud) {
+            await window.surveyDB.syncCloud();
         }
         await loadFieldAssignedBoundaries(false);
         if (fieldActiveBoundaryData && fieldActiveBoundaryData.id) {
@@ -2446,8 +2446,8 @@ async function setupFieldPortal() {
     if (adminDashView) adminDashView.style.display = 'none';
     if (mainContainer) mainContainer.style.display = 'flex';
 
-    if (navigator.onLine && window.surveyDB && window.surveyDB.pullFromCloud) {
-        try { await window.surveyDB.pullFromCloud(); } catch(e) {}
+    if (navigator.onLine && window.surveyDB && window.surveyDB.syncCloud) {
+        try { await window.surveyDB.syncCloud(); } catch(e) {}
     }
     document.getElementById('dfoPanel').style.display = 'none';
     if (document.getElementById('adminPanel')) document.getElementById('adminPanel').style.display = 'none';
@@ -3178,8 +3178,8 @@ window.handleGlobalForceRefresh = async function() {
             });
         }
 
-        if (window.surveyDB && window.surveyDB.pullFromCloud) {
-            await window.surveyDB.pullFromCloud();
+        if (window.surveyDB && window.surveyDB.syncCloud) {
+            await window.surveyDB.syncCloud();
         }
 
         const user = window.surveyDB ? window.surveyDB.getCurrentUser() : null;
@@ -3240,8 +3240,8 @@ let auditStage2Layer = null;
 
 async function setupAdminPortal() {
     clearActiveBoundaryMap();
-    if (navigator.onLine && window.surveyDB && window.surveyDB.pullFromCloud) {
-        try { await window.surveyDB.pullFromCloud(); } catch(e) {}
+    if (navigator.onLine && window.surveyDB && window.surveyDB.syncCloud) {
+        try { await window.surveyDB.syncCloud(); } catch(e) {}
     }
     document.getElementById('dfoPanel').style.display = 'none';
     document.getElementById('fieldPanel').style.display = 'none';
@@ -3821,11 +3821,11 @@ let adminFilteredList = [];
 
 async function loadAdminDashboard() {
     // Reconcile with latest cloud master database if online
-    if (navigator.onLine && window.surveyDB && window.surveyDB.pullFromCloud) {
+    if (navigator.onLine && window.surveyDB && window.surveyDB.syncCloud) {
         try {
-            await window.surveyDB.pullFromCloud();
+            await window.surveyDB.syncCloud();
         } catch(e) {
-            console.warn('Admin load pullFromCloud error:', e);
+            console.warn('Admin load syncCloud error:', e);
         }
     }
 
