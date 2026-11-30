@@ -339,6 +339,12 @@ module.exports = async function handler(req, res) {
             }
             store.pending_surveys = Array.from(survMap.values());
 
+            // Purge any corrupted dummy test polygons (e.g. dummy test Papanasam with < 10 cairns)
+            store.polygons = (store.polygons || []).filter(p => !(p.name === 'Papanasam_RF' && (p.coordinates || []).length < 10));
+            if (body.polygons && Array.isArray(body.polygons)) {
+                body.polygons = body.polygons.filter(p => !(p.name === 'Papanasam_RF' && (p.coordinates || []).length < 10));
+            }
+
             // 4. Merge polygons: strictly prevent duplicate RFs by division + name (overwrite existing)
             const polyByNameMap = new Map();
 

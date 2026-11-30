@@ -512,7 +512,13 @@ class SurveyDB {
                 const delSet = new Set(allDelPolyIds);
                 let allLocal = await this.getAll('polygons');
 
-                // 3a. Auto-purge any duplicate local records with same division + name
+                // 3a. Auto-purge dummy test records with < 10 coordinates or duplicate records
+                const invalidDummies = allLocal.filter(lp => lp.name === 'Papanasam_RF' && (lp.coordinates || []).length < 10).map(lp => lp.id);
+                if (invalidDummies.length > 0) {
+                    await this.bulkDelete('polygons', invalidDummies);
+                    allLocal = allLocal.filter(lp => !invalidDummies.includes(lp.id));
+                }
+
                 const localSeen = new Map();
                 for (const lp of allLocal) {
                     if (!lp || !lp.id) continue;
