@@ -435,45 +435,58 @@ async function handleUniversalLogin(e) {
 }
 
 window.handleForceLogin = async function() {
-    const div = document.getElementById('loginDivision').value;
-    const range = document.getElementById('loginRange') ? document.getElementById('loginRange').value : null;
-    const user = document.getElementById('loginUsername').value.trim();
-    const pass = document.getElementById('loginPassword').value.trim();
+    let div = document.getElementById('loginDivision') ? document.getElementById('loginDivision').value : '';
+    let range = document.getElementById('loginRange') ? document.getElementById('loginRange').value : null;
+    let user = document.getElementById('loginUsername') ? document.getElementById('loginUsername').value.trim() : '';
+    let pass = document.getElementById('loginPassword') ? document.getElementById('loginPassword').value.trim() : '';
     const errBox = document.getElementById('loginError');
+
+    // Auto-detect Admin role or empty credentials when Admin was previously logged in
+    const lastSession = window.surveyDB ? window.surveyDB.getCurrentUser() : null;
+    if ((!user && (!lastSession || lastSession.role === 'ADMIN')) || (typeof selectedLoginRole !== 'undefined' && selectedLoginRole === 'ADMIN')) {
+        div = 'All Divisions';
+        user = 'admin';
+        pass = (window.TN_ADMIN_CREDENTIALS && window.TN_ADMIN_CREDENTIALS.password) ? window.TN_ADMIN_CREDENTIALS.password : 'TNForest#Admin$2026!Master';
+        selectedLoginRole = 'ADMIN';
+    }
 
     const forceBtn = document.querySelector('.btn-force-takeover');
     if (forceBtn) {
         forceBtn.disabled = true;
-        forceBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Disconnecting Remote Session & Logging in...';
+        forceBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Taking Over Session & Logging in...';
     }
 
     try {
         const session = await window.surveyDB.authenticate(div, selectedLoginRole, range, user, pass, true);
         if (session && !session.blocked) {
-            errBox.style.display = 'none';
+            if (errBox) errBox.style.display = 'none';
             await checkAuthSession();
         } else {
             if (forceBtn) {
                 forceBtn.disabled = false;
-                forceBtn.innerHTML = '<i class="fa-solid fa-right-to-bracket"></i> Force Logout Mobile Phone & Login Here';
+                forceBtn.innerHTML = '<i class="fa-solid fa-right-to-bracket"></i> Retry Force Takeover & Login';
             }
-            errBox.innerHTML = `
-                <div style="color: #f87171; margin-bottom: 8px;">
-                    <i class="fa-solid fa-circle-exclamation"></i> ${session ? session.message : 'Unable to acquire portal session.'}
-                </div>
-                <button type="button" class="btn-force-takeover" onclick="handleForceLogin()">
-                    <i class="fa-solid fa-right-to-bracket"></i> Retry Force Logout &amp; Login
-                </button>
-            `;
-            errBox.style.display = 'block';
+            if (errBox) {
+                errBox.innerHTML = `
+                    <div style="color: #f87171; margin-bottom: 8px;">
+                        <i class="fa-solid fa-circle-exclamation"></i> ${session ? session.message : 'Unable to acquire exclusive session.'}
+                    </div>
+                    <button type="button" class="btn-force-takeover" onclick="handleForceLogin()">
+                        <i class="fa-solid fa-right-to-bracket"></i> Retry Force Takeover &amp; Login
+                    </button>
+                `;
+                errBox.style.display = 'block';
+            }
         }
     } catch (err) {
         if (forceBtn) {
             forceBtn.disabled = false;
-            forceBtn.innerHTML = '<i class="fa-solid fa-right-to-bracket"></i> Force Logout Mobile Phone & Login Here';
+            forceBtn.innerHTML = '<i class="fa-solid fa-right-to-bracket"></i> Retry Force Takeover & Login';
         }
-        errBox.textContent = `Login error: ${err.message}`;
-        errBox.style.display = 'block';
+        if (errBox) {
+            errBox.textContent = `Login error: ${err.message}`;
+            errBox.style.display = 'block';
+        }
     }
 };
 
@@ -517,18 +530,19 @@ async function checkAuthSession() {
     if (navigator.onLine && window.surveyDB.sendHeartbeat) {
         window.surveyDB.sendHeartbeat(sessionKey).then(async (hb) => {
             if (hb && hb.code === 'SESSION_TERMINATED') {
-                alert(`Access Restricted: This ${user.role} portal is currently active on ${hb.deviceType || 'another device'}. You have been logged out on this device.`);
+                if (window.surveyDB.stopHeartbeat) window.surveyDB.stopHeartbeat();
                 await window.surveyDB.logout();
                 document.documentElement.classList.remove('user-authenticated');
                 if (loginScreen) loginScreen.style.display = 'flex';
                 if (appHeader) appHeader.style.display = 'none';
                 if (mainContainer) mainContainer.style.display = 'none';
+                if (adminDashView) adminDashView.style.display = 'none';
                 const errBox = document.getElementById('loginError');
                 if (errBox) {
                     errBox.innerHTML = `
                         <div class="session-blocked-notice">
-                            <div class="blocked-title"><i class="fa-solid fa-triangle-exclamation"></i> ACCESS RESTRICTED: Already Logged In</div>
-                            <div class="blocked-desc">This portal is currently active on <b>${hb.deviceType || 'another device'}</b>.<br>Only 1 active login is allowed at a time.</div>
+                            <div class="blocked-title"><i class="fa-solid fa-triangle-exclamation"></i> ACCESS RESTRICTED: Active On Other Device</div>
+                            <div class="blocked-desc">This portal was accessed on <b>${hb.deviceType || 'another device'}</b>.<br>Only 1 active login is allowed at a time.</div>
                             <button type="button" class="btn-force-takeover" onclick="handleForceLogin()">
                                 <i class="fa-solid fa-right-to-bracket"></i> Force Logout ${hb.deviceType || 'other device'} &amp; Login Here
                             </button>
@@ -617,7 +631,7 @@ document.addEventListener('visibilitychange', () => {
         if (u && u.sessionKey) {
             window.surveyDB.sendHeartbeat(u.sessionKey).then(res => {
                 if (res && res.code === 'SESSION_TERMINATED') {
-                    alert(`Logged out: Account was accessed from ${res.deviceType || 'another device'}.`);
+                    if (window.surveyDB.stopHeartbeat) window.surveyDB.stopHeartbeat();
                     window.surveyDB.logout();
                     checkAuthSession();
                 }

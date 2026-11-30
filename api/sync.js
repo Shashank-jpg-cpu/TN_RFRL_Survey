@@ -6,6 +6,12 @@ const JSTASH_PUT_URL = 'https://api.jstash.app/v1/bins/Himsc1yr2Ug6G6pQkGUv3w';
 const JSTASH_TOKEN = 'Bearer js_edit_7uPwJl6a1zEgoxLXTBZzjHvX0-pzP6y6YoTZenDW9hA';
 const NTFY_BACKUP_URL = 'https://ntfy.sh/tn_forest_rfrl_survey_topic_991283';
 
+const JSTASH_HEADERS = {
+    'Content-Type': 'application/json',
+    'Authorization': JSTASH_TOKEN,
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+};
+
 let memoryStore = null;
 
 const DEFAULT_STORE = {
@@ -38,7 +44,13 @@ const DEFAULT_STORE = {
 
 async function fetchMasterStore() {
     try {
-        const res = await fetch(JSTASH_READ_URL, { cache: 'no-store' });
+        const res = await fetch(JSTASH_READ_URL, {
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                'Accept': 'application/json'
+            },
+            cache: 'no-store'
+        });
         if (res.ok) {
             const d = await res.json();
             if (d && typeof d === 'object') {
@@ -74,10 +86,7 @@ async function putMasterStore(data) {
         // Primary: Update jstash master bin
         const res = await fetch(JSTASH_PUT_URL, {
             method: 'PUT',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': JSTASH_TOKEN
-            },
+            headers: JSTASH_HEADERS,
             body: payloadStr
         });
 

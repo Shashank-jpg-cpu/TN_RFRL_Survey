@@ -458,7 +458,6 @@ class SurveyDB {
             const res = await this.sendHeartbeat(sessionKey);
             if (res && res.code === 'SESSION_TERMINATED') {
                 this.stopHeartbeat();
-                alert(`Portal Session Terminated: This account was opened on another device (${res.deviceType || 'Remote Device'}). You have been logged out.`);
                 this.logout();
                 if (typeof checkAuthSession === 'function') checkAuthSession();
             }
