@@ -49,9 +49,17 @@ class SurveyDB {
 
             request.onsuccess = async (event) => {
                 this.db = event.target.result;
+                try { localStorage.removeItem('tn_deleted_polygons'); } catch(e) {}
                 await this.seedDemoData();
                 if (navigator.onLine) {
-                    try { await this.pullFromCloud(); } catch(e) {}
+                    try {
+                        const u = this.getCurrentUser();
+                        if (u && u.role === 'ADMIN') {
+                            await this.syncCloud();
+                        } else {
+                            await this.pullFromCloud();
+                        }
+                    } catch(e) {}
                 }
                 resolve(this.db);
             };
