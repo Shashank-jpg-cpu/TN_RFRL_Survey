@@ -39,10 +39,34 @@ const DEFAULT_STORE = {
     pending_surveys: [],
     deleted_survey_ids: [],
     deleted_polygon_ids: [],
+    deleted_polygon_keys: {},
+    last_purged_at: 0,
     deleted_user_ids: [],
     active_sessions: {},
     last_synced: new Date().toISOString()
 };
+
+function makePolyKey(p) {
+    return `${(p && p.division ? p.division : '').toString().toLowerCase().trim()}:::${(p && p.name ? p.name : '').toString().toLowerCase().trim()}`;
+}
+
+function isValidPolygon(p) {
+    if (!p || !p.id) return false;
+    if (typeof p.name !== 'string' || !p.name.trim()) return false;
+    if (typeof p.division !== 'string' || !p.division.trim()) return false;
+    if (!Array.isArray(p.coordinates) || p.coordinates.length < 3) return false;
+    if (p.name.trim() === 'Papanasam_RF' && p.coordinates.length < 10) return false;
+    return true;
+}
+
+function getPolyTimestamp(p) {
+    if (!p) return 0;
+    const upd = p.updated_at ? new Date(p.updated_at).getTime() : 0;
+    const cre = p.created_at ? new Date(p.created_at).getTime() : 0;
+    const u = Number.isFinite(upd) ? upd : 0;
+    const c = Number.isFinite(cre) ? cre : 0;
+    return Math.max(u, c);
+}
 
 async function fetchMasterStore() {
     try {
@@ -67,10 +91,12 @@ async function fetchMasterStore() {
                 }
                 const store = {
                     users: Array.isArray(d.users) ? d.users : (memoryStore ? memoryStore.users : DEFAULT_STORE.users),
-                    polygons: Array.isArray(d.polygons) ? d.polygons : (memoryStore ? memoryStore.polygons : []),
+                    polygons: Array.isArray(d.polygons) ? d.polygons.filter(isValidPolygon) : (memoryStore ? memoryStore.polygons : []),
                     pending_surveys: Array.isArray(d.pending_surveys) ? d.pending_surveys : (memoryStore ? memoryStore.pending_surveys : []),
                     deleted_survey_ids: Array.isArray(d.deleted_survey_ids) ? d.deleted_survey_ids : [],
                     deleted_polygon_ids: Array.isArray(d.deleted_polygon_ids) ? d.deleted_polygon_ids : [],
+                    deleted_polygon_keys: (typeof d.deleted_polygon_keys === 'object' && d.deleted_polygon_keys !== null) ? d.deleted_polygon_keys : {},
+                    last_purged_at: typeof d.last_purged_at === 'number' ? d.last_purged_at : 0,
                     deleted_user_ids: Array.isArray(d.deleted_user_ids) ? d.deleted_user_ids : [],
                     active_sessions: (typeof d.active_sessions === 'object' && d.active_sessions !== null) ? d.active_sessions : {},
                     last_synced: d.last_synced || new Date().toISOString()
@@ -92,16 +118,19 @@ async function putMasterStore(data) {
         data.last_synced = new Date().toISOString();
         memoryStore = data;
 
-        // Clean coordinate precision to 6 decimals (centimeter accuracy) & strip redundant duplicate originalCoordinates
+        // Clean coordinate precision to 6 decimals (centimeter accuracy) & strip redundant/internal fields
         if (data.polygons && Array.isArray(data.polygons)) {
+            data.polygons = data.polygons.filter(isValidPolygon);
             data.polygons.forEach(p => {
-                if (p && Array.isArray(p.coordinates)) {
+                if (Array.isArray(p.coordinates)) {
                     p.coordinates = p.coordinates.map(c => [
                         Number(Number(c[0]).toFixed(6)),
                         Number(Number(c[1]).toFixed(6))
                     ]);
                 }
                 delete p.originalCoordinates;
+                delete p._unsynced;
+                delete p._explicitUpload;
             });
         }
 
@@ -112,12 +141,14 @@ async function putMasterStore(data) {
         if (rawStr.length > 20000 || (data.polygons && data.polygons.length > 0)) {
             const deflated = zlib.deflateSync(rawStr, { level: 9 });
             const b64 = deflated.toString('base64');
+            const totalPolys = (data.polygons || []).length;
             const wrapper = {
                 compressed: true,
                 encoding: 'deflate-base64',
                 version: 2,
-                poly_count: (data.polygons || []).length,
-                polygons_summary: (data.polygons || []).map(p => ({
+                poly_count: totalPolys,
+                summary_truncated: totalPolys > 30,
+                polygons_summary: (data.polygons || []).slice(0, 30).map(p => ({
                     id: p.id,
                     name: p.name,
                     division: p.division,
@@ -230,7 +261,7 @@ module.exports = async function handler(req, res) {
             }
 
             // -------------------------------------------------------------
-            // ACTION 2: HEARTBEAT (Lightweight in-memory update)
+            // ACTION 2: HEARTBEAT (Throttled JStash persist so deletes/uploads never race)
             // -------------------------------------------------------------
             if (action === 'heartbeat') {
                 const { sessionKey, deviceId, deviceType } = body;
@@ -241,13 +272,18 @@ module.exports = async function handler(req, res) {
                 const currentSession = store.active_sessions[sessionKey];
 
                 if (!currentSession || currentSession.deviceId === deviceId) {
+                    const lastSavedAt = currentSession && currentSession.lastSavedAt ? currentSession.lastSavedAt : 0;
+                    const shouldPersist = !currentSession || (now - lastSavedAt >= 45000);
                     store.active_sessions[sessionKey] = {
                         deviceId: deviceId,
                         deviceType: deviceType || (currentSession ? currentSession.deviceType : 'Device'),
                         lastHeartbeat: now,
-                        loginTime: currentSession ? currentSession.loginTime : now
+                        loginTime: currentSession ? currentSession.loginTime : now,
+                        lastSavedAt: shouldPersist ? now : lastSavedAt
                     };
-                    await putMasterStore(store);
+                    if (shouldPersist) {
+                        await putMasterStore(store);
+                    }
                     return res.status(200).json({ success: true });
                 } else if (now - (currentSession.lastHeartbeat || 0) < SESSION_TIMEOUT_MS) {
                     return res.status(200).json({
@@ -261,8 +297,10 @@ module.exports = async function handler(req, res) {
                         deviceId: deviceId,
                         deviceType: deviceType || 'Device',
                         lastHeartbeat: now,
-                        loginTime: now
+                        loginTime: now,
+                        lastSavedAt: now
                     };
+                    await putMasterStore(store);
                     return res.status(200).json({ success: true });
                 }
             }
@@ -275,44 +313,60 @@ module.exports = async function handler(req, res) {
                 if (sessionKey && store.active_sessions[sessionKey]) {
                     if (!deviceId || store.active_sessions[sessionKey].deviceId === deviceId) {
                         delete store.active_sessions[sessionKey];
-                        putMasterStore(store).catch(function(err) {});
+                        await putMasterStore(store).catch(function() {});
                     }
                 }
                 return res.status(200).json({ success: true, message: 'Session released successfully' });
             }
 
             // -------------------------------------------------------------
-            // ACTION 3.5: PERMANENT POLYGON DELETION
+            // ACTION 3.5: PERMANENT POLYGON DELETION (Single or Bulk)
             // -------------------------------------------------------------
             if (action === 'delete_polygon') {
-                const { polygonId, name, division } = body;
-                const delPolySet = new Set(store.deleted_polygon_ids || []);
-                if (polygonId) delPolySet.add(polygonId);
+                const deleteTargets = Array.isArray(body.items) && body.items.length > 0
+                    ? body.items
+                    : [{ polygonId: body.polygonId, name: body.name, division: body.division }];
 
-                const targetKey = (division && name) ? `${division.toLowerCase().trim()}:::${name.toLowerCase().trim()}` : null;
+                const delPolySet = new Set(store.deleted_polygon_ids || []);
+                const delPolyKeys = store.deleted_polygon_keys || {};
+                const targetIds = new Set();
+                const targetKeys = new Set();
+
+                deleteTargets.forEach(t => {
+                    if (!t) return;
+                    if (t.polygonId) {
+                        delPolySet.add(t.polygonId);
+                        targetIds.add(t.polygonId);
+                    }
+                    if (t.division && t.name) {
+                        const k = `${String(t.division).toLowerCase().trim()}:::${String(t.name).toLowerCase().trim()}`;
+                        targetKeys.add(k);
+                        delPolyKeys[k] = now;
+                    }
+                });
 
                 store.polygons = (store.polygons || []).filter(p => {
-                    if (!p || !p.id) return false;
-                    if (polygonId && p.id === polygonId) {
+                    if (!isValidPolygon(p)) return false;
+                    if (targetIds.has(p.id)) {
                         delPolySet.add(p.id);
                         return false;
                     }
-                    if (targetKey) {
-                        const k = `${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}`;
-                        if (k === targetKey) {
-                            delPolySet.add(p.id);
-                            return false;
-                        }
+                    const k = makePolyKey(p);
+                    if (targetKeys.has(k)) {
+                        delPolySet.add(p.id);
+                        delPolyKeys[k] = now;
+                        return false;
                     }
                     return !delPolySet.has(p.id);
                 });
 
-                store.deleted_polygon_ids = Array.from(delPolySet);
-                await putMasterStore(store);
+                store.deleted_polygon_ids = Array.from(delPolySet).slice(-5000);
+                store.deleted_polygon_keys = delPolyKeys;
+                const saved = await putMasterStore(store);
 
-                return res.status(200).json({
-                    success: true,
-                    message: 'Polygon permanently deleted from master cloud database',
+                return res.status(saved ? 200 : 502).json({
+                    success: saved,
+                    message: saved ? 'Polygon(s) permanently deleted from master cloud database' : 'Failed to persist deletion to cloud storage',
                     data: store
                 });
             }
@@ -327,49 +381,57 @@ module.exports = async function handler(req, res) {
                 store.deleted_survey_ids = Array.from(delSet);
             }
 
-            // 2. Merge deleted polygon IDs (by ID and by division+name)
+            // 2. Merge deleted polygon IDs & division:::name keys (NEVER let stale syncs clear tombstones!)
             const delPolySet = new Set(store.deleted_polygon_ids || []);
+            const delPolyKeys = store.deleted_polygon_keys || {};
+
             const incomingDelIds = [
                 ...(Array.isArray(body.deleted_polygon_ids) ? body.deleted_polygon_ids : []),
                 ...(Array.isArray(body.deletedPolygonIds) ? body.deletedPolygonIds : []),
                 ...(body.deletedPolygonId ? [body.deletedPolygonId] : [])
             ];
-            incomingDelIds.forEach(id => delPolySet.add(id));
+            incomingDelIds.forEach(id => { if (id) delPolySet.add(id); });
 
-            // Any polygon actively submitted in body.polygons takes priority over old deleted tombstones
-            if (body.polygons && Array.isArray(body.polygons)) {
-                body.polygons.forEach(p => {
-                    if (p && p.id && (!body.deletedPolygonId || p.id !== body.deletedPolygonId)) {
-                        delPolySet.delete(p.id);
+            if (Array.isArray(body.deleted_polygon_items)) {
+                body.deleted_polygon_items.forEach(item => {
+                    if (!item) return;
+                    if (item.id) delPolySet.add(item.id);
+                    if (item.division && item.name) {
+                        const k = `${String(item.division).toLowerCase().trim()}:::${String(item.name).toLowerCase().trim()}`;
+                        const ts = typeof item.deletedAt === 'number' ? item.deletedAt : now;
+                        delPolyKeys[k] = Math.max(delPolyKeys[k] || 0, ts);
                     }
                 });
-            }
-
-            store.deleted_polygon_ids = Array.from(delPolySet);
-            if (incomingDelIds.length > 0) {
-                store.polygons = (store.polygons || []).filter(p => p && p.id && !delPolySet.has(p.id));
             }
 
             if (body.deletedPolygonName && body.deletedPolygonDivision) {
                 const targetKey = `${body.deletedPolygonDivision.toLowerCase().trim()}:::${body.deletedPolygonName.toLowerCase().trim()}`;
-                store.polygons = (store.polygons || []).filter(p => {
-                    if (!p || !p.id) return false;
-                    const key = `${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}`;
-                    if (key === targetKey) {
-                        delPolySet.add(p.id);
-                        return false;
-                    }
-                    return true;
-                });
-                store.deleted_polygon_ids = Array.from(delPolySet);
+                delPolyKeys[targetKey] = now;
             }
+
+            // Remove deleted polygons from existing cloud store
+            store.polygons = (store.polygons || []).filter(p => {
+                if (!isValidPolygon(p)) return false;
+                if (delPolySet.has(p.id)) return false;
+                const k = makePolyKey(p);
+                const delTs = delPolyKeys[k] || 0;
+                if (delTs > 0 && getPolyTimestamp(p) <= delTs) {
+                    delPolySet.add(p.id);
+                    return false;
+                }
+                return true;
+            });
 
             // Purge all polygons & surveys when explicitly requested by Master Admin
             if (body.purge_all_polygons) {
                 store.polygons = [];
                 store.pending_surveys = [];
                 store.deleted_polygon_ids = [];
+                store.deleted_polygon_keys = {};
                 store.deleted_survey_ids = [];
+                store.last_purged_at = now;
+                delPolySet.clear();
+                Object.keys(delPolyKeys).forEach(k => delete delPolyKeys[k]);
             }
 
             // 2b. Merge deleted user IDs
@@ -394,26 +456,17 @@ module.exports = async function handler(req, res) {
             }
             store.pending_surveys = Array.from(survMap.values());
 
-            // Purge any corrupted dummy test polygons with < 10 cairns
-            store.polygons = (store.polygons || []).filter(p => (p && p.coordinates && p.coordinates.length >= 10));
-            if (body.polygons && Array.isArray(body.polygons)) {
-                body.polygons = body.polygons.filter(p => (p && p.coordinates && p.coordinates.length >= 10));
-            }
-
-            // 4. Merge polygons: strictly prevent duplicate RFs by division + name (overwrite existing)
+            // 4. Merge polygons: strictly validate & prevent deleted/stale polygons from resurrecting
             const polyByNameMap = new Map();
-            const makePolyKey = (p) => `${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}`;
 
             (store.polygons || []).forEach(p => {
-                if (p && p.id && !delPolySet.has(p.id)) {
+                if (isValidPolygon(p) && !delPolySet.has(p.id)) {
                     const key = makePolyKey(p);
                     const existing = polyByNameMap.get(key);
                     if (!existing) {
                         polyByNameMap.set(key, p);
                     } else {
-                        const existTime = existing.updated_at ? new Date(existing.updated_at).getTime() : (existing.created_at ? new Date(existing.created_at).getTime() : 0);
-                        const pTime = p.updated_at ? new Date(p.updated_at).getTime() : (p.created_at ? new Date(p.created_at).getTime() : 0);
-                        if (pTime >= existTime) {
+                        if (getPolyTimestamp(p) >= getPolyTimestamp(existing)) {
                             p.id = existing.id;
                             polyByNameMap.set(key, p);
                         }
@@ -423,25 +476,49 @@ module.exports = async function handler(req, res) {
 
             if (body.polygons && Array.isArray(body.polygons)) {
                 body.polygons.forEach(p => {
-                    if (p && p.id) {
-                        delPolySet.delete(p.id); // Re-uploaded polygon revokes any old tombstone
-                        const key = makePolyKey(p);
-                        const existing = polyByNameMap.get(key);
-                        if (!existing) {
+                    if (!isValidPolygon(p)) return;
+                    if (body.deletedPolygonId && p.id === body.deletedPolygonId) return;
+
+                    const key = makePolyKey(p);
+                    const inTime = getPolyTimestamp(p);
+                    const delKeyTs = delPolyKeys[key] || 0;
+                    const isExplicit = (p._explicitUpload === true);
+
+                    // Reject if pre-purge stale record
+                    if (store.last_purged_at && inTime <= store.last_purged_at && !isExplicit) {
+                        return;
+                    }
+
+                    // Reject if tombstoned by key or ID, unless explicitly re-uploaded by Admin AFTER deletion
+                    if (delKeyTs > 0 && (inTime <= delKeyTs || !isExplicit)) {
+                        return;
+                    }
+                    if (delPolySet.has(p.id) && !(isExplicit && inTime > delKeyTs)) {
+                        return;
+                    }
+
+                    // Genuine explicit upload after deletion clears its old tombstone
+                    if (isExplicit) {
+                        delPolySet.delete(p.id);
+                        if (delPolyKeys[key]) delete delPolyKeys[key];
+                    }
+
+                    const existing = polyByNameMap.get(key);
+                    if (!existing) {
+                        polyByNameMap.set(key, p);
+                    } else {
+                        const existTime = getPolyTimestamp(existing);
+                        const exCairns = (existing.coordinates || []).length;
+                        const inCairns = (p.coordinates || []).length;
+                        if (isExplicit || inTime >= existTime || inCairns > exCairns) {
+                            p.id = existing.id; // Keep canonical ID, overwrite data
                             polyByNameMap.set(key, p);
-                        } else {
-                            const existTime = existing.updated_at ? new Date(existing.updated_at).getTime() : (existing.created_at ? new Date(existing.created_at).getTime() : 0);
-                            const inTime = p.updated_at ? new Date(p.updated_at).getTime() : (p.created_at ? new Date(p.created_at).getTime() : 0);
-                            const exCairns = (existing.coordinates || []).length;
-                            const inCairns = (p.coordinates || []).length;
-                            if (inCairns >= exCairns || inTime >= existTime) {
-                                p.id = existing.id; // Keep canonical ID, overwrite data
-                                polyByNameMap.set(key, p);
-                            }
                         }
                     }
                 });
             }
+            store.deleted_polygon_ids = Array.from(delPolySet).slice(-5000);
+            store.deleted_polygon_keys = delPolyKeys;
             store.polygons = Array.from(polyByNameMap.values());
 
             // 5. Merge users for ALL divisions & ranges uniquely by username
@@ -461,11 +538,11 @@ module.exports = async function handler(req, res) {
             }
             store.users = Array.from(userMap.values());
 
-            await putMasterStore(store);
+            const saved = await putMasterStore(store);
 
-            return res.status(200).json({
-                success: true,
-                message: 'Universal cloud sync completed successfully',
+            return res.status(saved ? 200 : 502).json({
+                success: saved,
+                message: saved ? 'Universal cloud sync completed successfully' : 'Cloud storage rejected update',
                 data: store
             });
         } catch (err) {

@@ -1291,39 +1291,15 @@ async function deleteCurrentBoundary() {
     const polyDiv = currentBoundaryData.division || currentDivision;
 
     if (confirm(`Are you sure you want to delete "${polyName}" from ${polyDiv} database?`)) {
-        // 1. Delete locally from IndexedDB
-        await window.surveyDB.delete('polygons', polyId);
-
-        // Also clean up any lingering records with same name/division
-        const allLocal = await window.surveyDB.getAll('polygons');
-        const deletedIds = [polyId];
-        for (const p of allLocal) {
-            if ((p.division || '').toLowerCase() === polyDiv.toLowerCase() &&
-                (p.name || '').trim().toLowerCase() === polyName.trim().toLowerCase()) {
-                deletedIds.push(p.id);
-                await window.surveyDB.delete('polygons', p.id);
-            }
-        }
-
-        // 2. Persist deleted IDs in localStorage so on reload/refresh they NEVER resurrect!
-        const localDeleted = JSON.parse(localStorage.getItem('tn_deleted_polygons') || '[]');
-        deletedIds.forEach(id => {
-            if (!localDeleted.includes(id)) localDeleted.push(id);
-        });
-        localStorage.setItem('tn_deleted_polygons', JSON.stringify(localDeleted));
-
-        // 3. Clear boundary from map
+        // 1. Clear boundary from map immediately
         clearActiveBoundaryMap();
         currentBoundaryData = null;
 
-        // 4. Immediately sync deletion to cloud
-        if (navigator.onLine && window.surveyDB.syncCloud) {
-            await window.surveyDB.syncCloud({ 
-                deletedPolygonId: polyId,
-                deletedPolygonIds: deletedIds,
-                deletedPolygonName: polyName,
-                deletedPolygonDivision: polyDiv
-            }).catch(() => {});
+        // 2. Permanently delete locally and from cloud
+        if (window.surveyDB && window.surveyDB.deletePolygonCloud) {
+            await window.surveyDB.deletePolygonCloud(polyId, polyName, polyDiv);
+        } else if (window.surveyDB) {
+            await window.surveyDB.delete('polygons', polyId);
         }
 
         alert(`Boundary "${polyName}" permanently deleted from database.`);
@@ -3676,6 +3652,8 @@ async function batchImportPlacemarks(placemarks, targetDiv, targetRange) {
             existing.coordinates = pm.coordinates;
             existing.originalCoordinates = JSON.parse(JSON.stringify(pm.coordinates));
             existing.updated_at = nowIso;
+            existing._unsynced = true;
+            existing._explicitUpload = true;
             toSave.push(existing);
         } else {
             toSave.push({
@@ -3696,7 +3674,9 @@ async function batchImportPlacemarks(placemarks, targetDiv, targetRange) {
                 uploaded_by: 'ADMIN',
                 uploaded_at: nowIso,
                 created_at: nowIso,
-                updated_at: nowIso
+                updated_at: nowIso,
+                _unsynced: true,
+                _explicitUpload: true
             });
         }
     });
@@ -3862,6 +3842,8 @@ window.handleAdminKmlFileUpload = async function(e) {
         existing.uploaded_by = 'ADMIN';
         existing.uploaded_at = nowIso;
         existing.updated_at = nowIso;
+        existing._unsynced = true;
+        existing._explicitUpload = true;
         polyToSave = existing;
     } else {
         polyToSave = {
@@ -3882,7 +3864,9 @@ window.handleAdminKmlFileUpload = async function(e) {
             uploaded_by: 'ADMIN',
             uploaded_at: nowIso,
             created_at: nowIso,
-            updated_at: nowIso
+            updated_at: nowIso,
+            _unsynced: true,
+            _explicitUpload: true
         };
     }
 
@@ -4089,15 +4073,97 @@ window.changeAdminPageSize = function(sizeVal) {
     renderAdminBoundaryCards();
 };
 
+let adminSelectedBoundaryIds = new Set();
+
+function updateAdminSelectionUI() {
+    const btn = document.getElementById('btnAdminDeleteSelected');
+    const countEl = document.getElementById('adminSelectedCount');
+    const count = adminSelectedBoundaryIds.size;
+    if (countEl) countEl.textContent = count;
+    if (btn) btn.style.display = count > 0 ? 'inline-flex' : 'none';
+}
+
+window.toggleAdminBoundarySelect = function(polyId, checked) {
+    if (!polyId) return;
+    if (checked) {
+        adminSelectedBoundaryIds.add(polyId);
+    } else {
+        adminSelectedBoundaryIds.delete(polyId);
+    }
+    updateAdminSelectionUI();
+};
+
+window.toggleSelectAllAdminBoundaries = function(checked) {
+    const checkboxes = document.querySelectorAll('.admin-row-checkbox');
+    checkboxes.forEach(cb => {
+        cb.checked = checked;
+        const pid = cb.getAttribute('data-poly-id');
+        if (pid) {
+            if (checked) adminSelectedBoundaryIds.add(pid);
+            else adminSelectedBoundaryIds.delete(pid);
+        }
+    });
+    updateAdminSelectionUI();
+};
+
+window.deleteSelectedAdminBoundaries = async function() {
+    const selectedIds = Array.from(adminSelectedBoundaryIds);
+    if (selectedIds.length === 0) return;
+
+    if (!confirm(`Are you sure you want to permanently delete ${selectedIds.length} selected boundary(s) from both this dashboard and the cloud database?`)) {
+        return;
+    }
+
+    const itemsToDelete = [];
+    const targetKeys = new Set();
+    selectedIds.forEach(pid => {
+        const b = adminAllPolygonsCache.find(p => p.id === pid);
+        const name = b ? b.name : '';
+        const division = b ? b.division : '';
+        itemsToDelete.push({ polygonId: pid, name, division });
+        if (name && division) {
+            targetKeys.add(`${division.toLowerCase().trim()}:::${name.toLowerCase().trim()}`);
+        }
+    });
+
+    try {
+        const selectedSet = new Set(selectedIds);
+        adminAllPolygonsCache = adminAllPolygonsCache.filter(p =>
+            !selectedSet.has(p.id) &&
+            !targetKeys.has(`${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}`)
+        );
+        adminSelectedBoundaryIds.clear();
+        updateAdminSelectionUI();
+        updateAdminKpiCounts();
+        filterAdminBoundaries();
+
+        if (window.surveyDB && window.surveyDB.deleteMultiplePolygonsCloud) {
+            await window.surveyDB.deleteMultiplePolygonsCloud(itemsToDelete);
+            const freshAll = await window.surveyDB.getAll('polygons');
+            adminAllPolygonsCache = freshAll || [];
+            updateAdminKpiCounts();
+            filterAdminBoundaries();
+        }
+        showToastNotification(`✓ Deleted ${itemsToDelete.length} boundaries permanently from cloud & all devices.`);
+    } catch (err) {
+        console.error('Bulk delete error:', err);
+        alert('Error deleting selected boundaries: ' + err.message);
+    }
+};
+
 function renderAdminBoundaryCards() {
     const tbody = document.getElementById('adminBoundariesTableBody');
     if (!tbody) return;
 
+    const selectAllCb = document.getElementById('adminSelectAllCheckbox');
+    if (selectAllCb) selectAllCb.checked = false;
+
     const total = adminFilteredList.length;
 
     if (total === 0) {
-        tbody.innerHTML = '<tr><td colspan="9" style="text-align: center; padding: 24px; color: #94a3b8;">No boundaries match the current filter.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="10" style="text-align: center; padding: 24px; color: #94a3b8;">No boundaries match the current filter.</td></tr>';
         renderPaginationUI(0, 1, 1);
+        updateAdminSelectionUI();
         return;
     }
 
@@ -4119,6 +4185,7 @@ function renderAdminBoundaryCards() {
         const isS1Done = p.stage1_status === 'COMPLETED';
         const isS2Done = p.stage2_status === 'COMPLETED';
         const isFullyFinalized = isS1Done && isS2Done;
+        const isChecked = adminSelectedBoundaryIds.has(p.id);
 
         const areaHa = p.cached_area_ha || (p.area_ha ? Number(p.area_ha).toFixed(2) : '0.00');
 
@@ -4129,6 +4196,7 @@ function renderAdminBoundaryCards() {
 
         const tr = document.createElement('tr');
         tr.innerHTML = `
+            <td style="text-align: center;"><input type="checkbox" class="admin-row-checkbox" data-poly-id="${p.id}" ${isChecked ? 'checked' : ''} onchange="toggleAdminBoundarySelect('${p.id}', this.checked)" style="cursor:pointer;"></td>
             <td style="text-align: center; color: #64748b; font-weight: 700;">${globalIdx}</td>
             <td>
                 <div style="display: flex; align-items: center; gap: 8px;">
@@ -4176,6 +4244,7 @@ function renderAdminBoundaryCards() {
 
     tbody.appendChild(fragment);
     renderPaginationUI(total, startIdx + 1, endIdx, totalPages);
+    updateAdminSelectionUI();
 }
 
 function renderPaginationUI(total, from, to, totalPages) {
@@ -4249,9 +4318,14 @@ window.deleteAdminBoundary = async function(polyId) {
         updateAdminKpiCounts();
         filterAdminBoundaries();
 
+        adminSelectedBoundaryIds.delete(polyId);
         // 2. Permanently delete from IndexedDB and Master Cloud Database
         if (window.surveyDB && window.surveyDB.deletePolygonCloud) {
             await window.surveyDB.deletePolygonCloud(polyId, boundaryName, boundaryDiv);
+            const freshAll = await window.surveyDB.getAll('polygons');
+            adminAllPolygonsCache = freshAll || [];
+            updateAdminKpiCounts();
+            filterAdminBoundaries();
         } else if (window.surveyDB) {
             await window.surveyDB.delete('polygons', polyId);
         }

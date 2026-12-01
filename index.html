@@ -34,7 +34,7 @@
     <script>
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {
-                navigator.serviceWorker.register('sw.js?v=41').then(reg => {
+                navigator.serviceWorker.register('sw.js?v=42').then(reg => {
                     reg.update();
                 }).catch(err => console.log('SW reg error:', err));
             });
@@ -222,8 +222,14 @@
                 </div>
 
                 <div class="matrix-table-count-bar" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
-                    <div>
+                    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                         <span>Showing <b id="adminFilteredCount" class="text-cyan">0</b> Boundaries <span id="adminPaginationRangeInfo" style="color: #94a3b8; font-size: 11px; margin-left: 6px;"></span></span>
+                        <button type="button" id="btnAdminDeleteSelected" class="btn-admin-action delete" style="display: none; padding: 4px 10px; font-size: 11px;" onclick="deleteSelectedAdminBoundaries()">
+                            <i class="fa-solid fa-trash-can"></i> Delete Selected (<span id="adminSelectedCount">0</span>)
+                        </button>
+                        <button type="button" class="btn-admin-action delete" style="padding: 4px 10px; font-size: 11px; opacity: 0.9;" onclick="purgeAllExistingKmls()" title="Delete all boundaries permanently from cloud">
+                            <i class="fa-solid fa-broom"></i> Delete All
+                        </button>
                     </div>
                     <div id="adminPaginationTop" style="display: flex; align-items: center; gap: 6px;"></div>
                 </div>
@@ -232,6 +238,7 @@
                     <table class="admin-wide-table">
                         <thead>
                             <tr>
+                                <th style="width: 34px; text-align: center;"><input type="checkbox" id="adminSelectAllCheckbox" onchange="toggleSelectAllAdminBoundaries(this.checked)" title="Select all on this page" style="cursor:pointer;"></th>
                                 <th style="width: 40px; text-align: center;">#</th>
                                 <th>RF / RL Boundary Name</th>
                                 <th>Division</th>
@@ -1083,8 +1090,8 @@
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="tn_offline_basemap.js"></script>
     <script src="tn_divisions_ranges.js"></script>
-    <script src="db.js?v=41"></script>
-    <script src="app.js?v=41"></script>
+    <script src="db.js?v=42"></script>
+    <script src="app.js?v=42"></script>
     <!-- Mobile App Installation Guide Modal -->
     <div id="installGuideModal" class="custom-modal" style="display: none;">
         <div class="modal-content rtk-modal-content">

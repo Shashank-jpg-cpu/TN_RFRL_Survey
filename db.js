@@ -54,7 +54,10 @@ class SurveyDB {
                 if (navigator.onLine) {
                     try {
                         const localPolys = await this.getAll('polygons');
-                        if (localPolys && localPolys.length > 0) {
+                        const pendingSurveys = await this.getAll('pending_surveys');
+                        const pendingDeletes = this.getPendingDeletes();
+                        const hasUnsyncedPolys = (localPolys || []).some(p => p && p._unsynced === true);
+                        if (hasUnsyncedPolys || (pendingSurveys && pendingSurveys.length > 0) || pendingDeletes.length > 0) {
                             await this.syncCloud();
                         } else {
                             await this.pullFromCloud();
@@ -142,14 +145,27 @@ class SurveyDB {
         }
     }
 
-    async bulkPut(storeName, items) {
+    async bulkPut(storeName, items, options = {}) {
         if (!items || items.length === 0) return true;
+        const fromCloud = Boolean(options && options.fromCloud);
+        const nowIso = new Date().toISOString();
         const db = this.db || await this.init();
         return new Promise((resolve, reject) => {
             const tx = db.transaction(storeName, 'readwrite');
             const store = tx.objectStore(storeName);
             for (const item of items) {
-                if (item) store.put(item);
+                if (item) {
+                    if (storeName === 'polygons') {
+                        if (fromCloud) {
+                            delete item._unsynced;
+                            delete item._explicitUpload;
+                        } else {
+                            item._unsynced = true;
+                            if (!item.updated_at) item.updated_at = nowIso;
+                        }
+                    }
+                    store.put(item);
+                }
             }
             tx.oncomplete = () => resolve(true);
             tx.onerror = (e) => reject(e);
@@ -170,7 +186,8 @@ class SurveyDB {
         });
     }
 
-    async put(storeName, item) {
+    async put(storeName, item, options = {}) {
+        const fromCloud = Boolean(options && options.fromCloud);
         // Enforce strict duplicate RF restriction only if creating brand-new item without an ID
         if (storeName === 'polygons' && item && !item.id && item.division && item.name) {
             try {
@@ -185,6 +202,16 @@ class SurveyDB {
                     item.id = dup.id;
                 }
             } catch(e) {}
+        }
+
+        if (storeName === 'polygons' && item) {
+            if (fromCloud) {
+                delete item._unsynced;
+                delete item._explicitUpload;
+            } else {
+                item._unsynced = true;
+                item.updated_at = new Date().toISOString();
+            }
         }
 
         const db = this.db || await this.init();
@@ -496,6 +523,37 @@ class SurveyDB {
         }
     }
 
+    getPendingDeletes() {
+        try {
+            const raw = localStorage.getItem('tn_pending_deletes');
+            const parsed = raw ? JSON.parse(raw) : [];
+            return Array.isArray(parsed) ? parsed : [];
+        } catch(e) {
+            return [];
+        }
+    }
+
+    addPendingDeletes(items) {
+        try {
+            const existing = this.getPendingDeletes();
+            const map = new Map();
+            existing.forEach(x => {
+                if (x) map.set(`${x.id || ''}:::${(x.division || '').toLowerCase()}:::${(x.name || '').toLowerCase()}`, x);
+            });
+            (items || []).forEach(x => {
+                if (x) map.set(`${x.id || ''}:::${(x.division || '').toLowerCase()}:::${(x.name || '').toLowerCase()}`, x);
+            });
+            localStorage.setItem('tn_pending_deletes', JSON.stringify(Array.from(map.values())));
+        } catch(e) {}
+    }
+
+    clearPendingDeletes() {
+        try {
+            localStorage.removeItem('tn_pending_deletes');
+            localStorage.removeItem('tn_deleted_polygons');
+        } catch(e) {}
+    }
+
     async applyCloudData(cloudData) {
         if (!cloudData) return;
         try {
@@ -520,25 +578,61 @@ class SurveyDB {
                 const delUsers = new Set((cloudData.deleted_user_ids || []).map(u => u.toLowerCase()));
                 const validUsers = cloudData.users.filter(u => u && u.username && !delUsers.has(u.username.toLowerCase()));
                 if (validUsers.length > 0) {
-                    await this.bulkPut('users', validUsers);
+                    await this.bulkPut('users', validUsers, { fromCloud: true });
                 }
             }
 
-            // 3. Fast High-Scale Polygon Sync (Handles 3500+ boundaries in ~50ms via single transaction)
+            // 3. Authoritative High-Scale Polygon Sync (Handles 3500+ boundaries in ~50ms via single transaction)
             if (cloudData.polygons && Array.isArray(cloudData.polygons)) {
                 const delSet = new Set(allDelPolyIds);
+                const delKeys = (cloudData.deleted_polygon_keys && typeof cloudData.deleted_polygon_keys === 'object') ? cloudData.deleted_polygon_keys : {};
+                const lastPurgedAt = typeof cloudData.last_purged_at === 'number' ? cloudData.last_purged_at : 0;
+                const pendingDeleteIds = new Set(this.getPendingDeletes().map(d => d.id).filter(Boolean));
+                const pendingDeleteKeys = new Set(this.getPendingDeletes().filter(d => d.division && d.name).map(d => `${d.division.toLowerCase().trim()}:::${d.name.toLowerCase().trim()}`));
+
                 let allLocal = await this.getAll('polygons');
 
-                // 3a. Auto-purge dummy test records with < 10 coordinates or duplicate records
-                const invalidDummies = allLocal.filter(lp => lp.name === 'Papanasam_RF' && (lp.coordinates || []).length < 10).map(lp => lp.id);
-                if (invalidDummies.length > 0) {
-                    await this.bulkDelete('polygons', invalidDummies);
-                    allLocal = allLocal.filter(lp => !invalidDummies.includes(lp.id));
+                // 3a. Purge invalid/corrupted/dummy records & tombstoned records
+                const cloudKeys = new Set(cloudData.polygons.map(p => `${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}`));
+                const cloudIds = new Set(cloudData.polygons.map(p => p.id));
+
+                const toPurgeLocal = [];
+                const validLocal = [];
+
+                for (const lp of allLocal) {
+                    if (!lp || !lp.id || !lp.name || !lp.division || !Array.isArray(lp.coordinates) || lp.coordinates.length < 3 || (lp.name === 'Papanasam_RF' && lp.coordinates.length < 10)) {
+                        if (lp && lp.id) toPurgeLocal.push(lp.id);
+                        continue;
+                    }
+                    const k = `${(lp.division || '').toLowerCase().trim()}:::${(lp.name || '').toLowerCase().trim()}`;
+                    const lpTime = lp.updated_at ? new Date(lp.updated_at).getTime() : (lp.created_at ? new Date(lp.created_at).getTime() : 0);
+                    const delKeyTs = delKeys[k] || 0;
+
+                    // Purge if deleted locally offline OR deleted in cloud OR purged on server
+                    if (pendingDeleteIds.has(lp.id) || pendingDeleteKeys.has(k)) {
+                        toPurgeLocal.push(lp.id);
+                        continue;
+                    }
+                    if ((delSet.has(lp.id) || (delKeyTs > 0 && lpTime <= delKeyTs) || (lastPurgedAt > 0 && lpTime <= lastPurgedAt)) && !lp._explicitUpload) {
+                        toPurgeLocal.push(lp.id);
+                        continue;
+                    }
+                    // Authoritative cloud check for ALL roles (including ADMIN):
+                    // If missing from cloudData.polygons AND not awaiting upload/edit, delete locally!
+                    if (!cloudKeys.has(k) && !cloudIds.has(lp.id) && lp._unsynced !== true) {
+                        toPurgeLocal.push(lp.id);
+                        continue;
+                    }
+                    validLocal.push(lp);
                 }
+
+                if (toPurgeLocal.length > 0) {
+                    await this.bulkDelete('polygons', toPurgeLocal);
+                }
+                allLocal = validLocal;
 
                 const localSeen = new Map();
                 for (const lp of allLocal) {
-                    if (!lp || !lp.id) continue;
                     const k = `${(lp.division || '').toLowerCase().trim()}:::${(lp.name || '').toLowerCase().trim()}`;
                     if (localSeen.has(k)) {
                         const existing = localSeen.get(k);
@@ -556,20 +650,6 @@ class SurveyDB {
                 }
                 allLocal = Array.from(localSeen.values());
 
-                const currentUser = this.getCurrentUser();
-                const isDfoOrStaff = currentUser && (currentUser.role === 'DFO' || currentUser.role === 'FIELD_OFFICER');
-
-                if (isDfoOrStaff) {
-                    const cloudKeys = new Set(cloudData.polygons.map(p => `${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}`));
-                    const toPurge = allLocal.filter(lp => {
-                        const k = `${(lp.division || '').toLowerCase().trim()}:::${(lp.name || '').toLowerCase().trim()}`;
-                        return !cloudKeys.has(k);
-                    }).map(lp => lp.id);
-                    if (toPurge.length > 0) {
-                        await this.bulkDelete('polygons', toPurge);
-                    }
-                }
-
                 // In-memory key comparison by division:::name
                 const localKeyMap = new Map();
                 allLocal.forEach(p => {
@@ -579,30 +659,34 @@ class SurveyDB {
                 const toUpsert = [];
 
                 for (const p of cloudData.polygons) {
-                    if (p && p.id && !delSet.has(p.id)) {
-                        if (!p.originalCoordinates && p.coordinates) {
-                            p.originalCoordinates = JSON.parse(JSON.stringify(p.coordinates));
-                        }
-                        const k = `${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}`;
-                        const local = localKeyMap.get(k);
-                        if (!local) {
-                            toUpsert.push(p);
-                        } else {
-                            const localTime = local.updated_at ? new Date(local.updated_at).getTime() : (local.created_at ? new Date(local.created_at).getTime() : 0);
-                            const cloudTime = p.updated_at ? new Date(p.updated_at).getTime() : (p.created_at ? new Date(p.created_at).getTime() : 0);
-                            const localCairns = (local.coordinates || []).length;
-                            const cloudCairns = (p.coordinates || []).length;
+                    if (!p || !p.id || !p.name || !p.division) continue;
+                    const k = `${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}`;
+                    if (delSet.has(p.id) || pendingDeleteIds.has(p.id) || pendingDeleteKeys.has(k)) continue;
 
-                            if (cloudCairns >= localCairns || cloudTime >= localTime) {
-                                p.id = local.id;
-                                toUpsert.push(p);
+                    if (!p.originalCoordinates && p.coordinates) {
+                        p.originalCoordinates = JSON.parse(JSON.stringify(p.coordinates));
+                    }
+                    const local = localKeyMap.get(k);
+                    if (!local) {
+                        toUpsert.push(p);
+                    } else {
+                        const localTime = local.updated_at ? new Date(local.updated_at).getTime() : (local.created_at ? new Date(local.created_at).getTime() : 0);
+                        const cloudTime = p.updated_at ? new Date(p.updated_at).getTime() : (p.created_at ? new Date(p.created_at).getTime() : 0);
+                        if (local._unsynced === true && localTime > cloudTime) {
+                            continue;
+                        }
+                        if (cloudTime >= localTime || (p.coordinates || []).length >= (local.coordinates || []).length || local._unsynced === true) {
+                            // Keep cloud's canonical ID to avoid ID drift across devices
+                            if (local.id !== p.id) {
+                                await this.delete('polygons', local.id);
                             }
+                            toUpsert.push(p);
                         }
                     }
                 }
 
                 if (toUpsert.length > 0) {
-                    await this.bulkPut('polygons', toUpsert);
+                    await this.bulkPut('polygons', toUpsert, { fromCloud: true });
                 }
             }
 
@@ -611,7 +695,7 @@ class SurveyDB {
                 const delSurv = new Set(cloudData.deleted_survey_ids || []);
                 const validSurveys = cloudData.pending_surveys.filter(s => s && s.id && !delSurv.has(s.id));
                 if (validSurveys.length > 0) {
-                    await this.bulkPut('pending_surveys', validSurveys);
+                    await this.bulkPut('pending_surveys', validSurveys, { fromCloud: true });
                 }
             }
         } catch (e) {
@@ -647,101 +731,109 @@ class SurveyDB {
     }
 
     async deletePolygonCloud(polygonId, name, division) {
-        const localDelList = JSON.parse(localStorage.getItem('tn_deleted_polygons') || '[]');
-        if (polygonId && !localDelList.includes(polygonId)) {
-            localDelList.push(polygonId);
-            localStorage.setItem('tn_deleted_polygons', JSON.stringify(localDelList));
-        }
+        return this.deleteMultiplePolygonsCloud([{ polygonId, name, division }]);
+    }
 
-        // 1. Delete from IndexedDB locally
-        if (polygonId) {
-            await this.delete('polygons', polygonId);
-        }
-        if (division && name) {
-            const all = await this.getAll('polygons');
-            const targetKey = `${division.toLowerCase().trim()}:::${name.toLowerCase().trim()}`;
-            for (const p of all) {
-                const k = `${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}`;
-                if (k === targetKey) {
-                    await this.delete('polygons', p.id);
-                    if (!localDelList.includes(p.id)) {
-                        localDelList.push(p.id);
-                        localStorage.setItem('tn_deleted_polygons', JSON.stringify(localDelList));
+    async deleteMultiplePolygonsCloud(items) {
+        if (!Array.isArray(items) || items.length === 0) return true;
+        const now = Date.now();
+        const allLocal = await this.getAll('polygons');
+        const idsToDelete = [];
+        const deleteItems = [];
+
+        items.forEach(item => {
+            if (!item) return;
+            const pid = item.polygonId || item.id;
+            const pname = item.name || '';
+            const pdiv = item.division || '';
+            if (pid) idsToDelete.push(pid);
+
+            const targetKey = (pdiv && pname) ? `${pdiv.toLowerCase().trim()}:::${pname.toLowerCase().trim()}` : null;
+            deleteItems.push({ id: pid || null, name: pname, division: pdiv, deletedAt: now });
+
+            allLocal.forEach(lp => {
+                if (!lp || !lp.id) return;
+                if (pid && lp.id === pid) {
+                    idsToDelete.push(lp.id);
+                } else if (targetKey) {
+                    const k = `${(lp.division || '').toLowerCase().trim()}:::${(lp.name || '').toLowerCase().trim()}`;
+                    if (k === targetKey) {
+                        idsToDelete.push(lp.id);
                     }
                 }
-            }
+            });
+        });
+
+        // 1. Delete locally from IndexedDB & persist offline deletion tombstone
+        if (idsToDelete.length > 0) {
+            await this.bulkDelete('polygons', Array.from(new Set(idsToDelete)));
         }
+        this.addPendingDeletes(deleteItems);
 
         // 2. Call cloud delete endpoint
-        const payload = {
-            action: 'delete_polygon',
-            polygonId: polygonId,
-            name: name,
-            division: division
-        };
+        if (!navigator.onLine) return false;
 
-        let updatedStore = null;
         try {
             const res = await fetch(this.getApiUrl(), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
+                body: JSON.stringify({
+                    action: 'delete_polygon',
+                    items: deleteItems.map(d => ({ polygonId: d.id, name: d.name, division: d.division }))
+                })
             });
             if (res.ok) {
                 const json = await res.json();
-                if (json && json.data) updatedStore = json.data;
+                if (json && json.success && json.data) {
+                    this.clearPendingDeletes();
+                    await this.applyCloudData(json.data);
+                    return true;
+                }
             }
-        } catch(e) {}
-
-        // 3. Fallback direct cloud PUT
-        if (!updatedStore) {
-            try {
-                const d = await this.fetchDirectCloud() || {};
-                const delSet = new Set(d.deleted_polygon_ids || []);
-                if (polygonId) delSet.add(polygonId);
-                const targetKey = (division && name) ? `${division.toLowerCase().trim()}:::${name.toLowerCase().trim()}` : null;
-                d.polygons = (d.polygons || []).filter(p => {
-                    if (!p || !p.id) return false;
-                    if (polygonId && p.id === polygonId) { delSet.add(p.id); return false; }
-                    if (targetKey) {
-                        const k = `${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}`;
-                        if (k === targetKey) { delSet.add(p.id); return false; }
-                    }
-                    return !delSet.has(p.id);
-                });
-                d.deleted_polygon_ids = Array.from(delSet);
-                await this.putDirectCloud(d);
-                updatedStore = d;
-            } catch(e) {}
+        } catch(e) {
+            console.warn('deleteMultiplePolygonsCloud error:', e);
         }
 
-        if (updatedStore) {
-            await this.applyCloudData(updatedStore);
-        }
-        return true;
+        return false;
     }
 
     async syncCloud(options = {}) {
         if (!navigator.onLine) return false;
-        try { localStorage.removeItem('tn_deleted_polygons'); } catch(e) {}
         const users = await this.getAll('users');
         const polygons = await this.getAll('polygons');
         const pending_surveys = await this.getAll('pending_surveys');
+        const pendingDeletes = this.getPendingDeletes();
 
-        const cleanPolygons = (polygons || []).map(p => {
-            const copy = { ...p };
-            if (Array.isArray(copy.coordinates)) {
-                copy.coordinates = copy.coordinates.map(c => [
-                    Number(Number(c[0]).toFixed(6)),
-                    Number(Number(c[1]).toFixed(6))
-                ]);
-            }
-            delete copy.originalCoordinates;
-            return copy;
-        });
+        // ONLY upload genuinely new/modified local polygons (_unsynced === true) so stale device caches NEVER resurrect deleted KMLs!
+        const cleanPolygons = (polygons || [])
+            .filter(p => p && p._unsynced === true && p.name && p.division)
+            .map(p => {
+                const copy = { ...p };
+                if (Array.isArray(copy.coordinates)) {
+                    copy.coordinates = copy.coordinates.map(c => [
+                        Number(Number(c[0]).toFixed(6)),
+                        Number(Number(c[1]).toFixed(6))
+                    ]);
+                }
+                delete copy.originalCoordinates;
+                return copy;
+            });
 
         const currentUser = this.getCurrentUser();
-        const allDelPolyIds = options.deletedPolygonId ? [options.deletedPolygonId] : [];
+        const delPolyIdSet = new Set();
+        if (options.deletedPolygonId) delPolyIdSet.add(options.deletedPolygonId);
+        if (Array.isArray(options.deletedPolygonIds)) options.deletedPolygonIds.forEach(id => { if (id) delPolyIdSet.add(id); });
+        pendingDeletes.forEach(d => { if (d && d.id) delPolyIdSet.add(d.id); });
+
+        const delItems = [...pendingDeletes];
+        if (options.deletedPolygonId || (options.deletedPolygonName && options.deletedPolygonDivision)) {
+            delItems.push({
+                id: options.deletedPolygonId || null,
+                name: options.deletedPolygonName || '',
+                division: options.deletedPolygonDivision || '',
+                deletedAt: Date.now()
+            });
+        }
 
         const payload = {
             action: 'sync_data',
@@ -750,14 +842,16 @@ class SurveyDB {
             polygons: cleanPolygons,
             pending_surveys: pending_surveys,
             deleted_survey_ids: options.deletedSurveyId ? [options.deletedSurveyId] : [],
-            deleted_polygon_ids: allDelPolyIds,
+            deleted_polygon_ids: Array.from(delPolyIdSet),
+            deleted_polygon_items: delItems,
             deletedPolygonId: options.deletedPolygonId || null,
             deletedPolygonName: options.deletedPolygonName || null,
             deletedPolygonDivision: options.deletedPolygonDivision || null,
+            purge_all_polygons: Boolean(options.purge_all_polygons),
             deleted_user_ids: options.deletedUserId ? [options.deletedUserId] : []
         };
 
-        // Try primary API sync
+        // Primary API sync
         try {
             const res = await fetch(this.getApiUrl(), {
                 method: 'POST',
@@ -766,8 +860,8 @@ class SurveyDB {
             });
             if (res.ok) {
                 const json = await res.json();
-                if (json && json.data) {
-                    localStorage.removeItem('tn_deleted_polygons');
+                if (json && json.success && json.data) {
+                    this.clearPendingDeletes();
                     await this.applyCloudData(json.data);
                     return { success: true, count: (json.data.polygons || []).length };
                 }
@@ -778,46 +872,13 @@ class SurveyDB {
             console.warn('syncCloud fetch error:', e);
         }
 
-        // Fallback: Direct Cloud Storage Update & Merge
+        // Read-only fallback so offline/local state still updates from JStash without corrupting compressed storage
         try {
-            const d = await this.fetchDirectCloud() || {};
-
-            // Merge deleted IDs
-            const delSet = new Set(d.deleted_survey_ids || []);
-            if (payload.deleted_survey_ids) payload.deleted_survey_ids.forEach(id => delSet.add(id));
-            d.deleted_survey_ids = Array.from(delSet);
-
-            const delPolySet = new Set(d.deleted_polygon_ids || []);
-            if (payload.deleted_polygon_ids) payload.deleted_polygon_ids.forEach(id => delPolySet.add(id));
-            d.deleted_polygon_ids = Array.from(delPolySet);
-
-            const delUserSet = new Set(d.deleted_user_ids || []);
-            if (payload.deleted_user_ids) payload.deleted_user_ids.forEach(id => delUserSet.add(id.toLowerCase()));
-            d.deleted_user_ids = Array.from(delUserSet);
-
-            // Merge pending surveys
-            const survMap = new Map();
-            (d.pending_surveys || []).forEach(s => { if (s && s.id && !delSet.has(s.id)) survMap.set(s.id, s); });
-            (payload.pending_surveys || []).forEach(s => { if (s && s.id && !delSet.has(s.id)) survMap.set(s.id, s); });
-            d.pending_surveys = Array.from(survMap.values());
-
-            // Merge users
-            const userMap = new Map();
-            (d.users || []).forEach(u => { if (u && u.username && !delUserSet.has(u.username.toLowerCase())) userMap.set(u.username.toLowerCase(), u); });
-            (payload.users || []).forEach(u => { if (u && u.username && !delUserSet.has(u.username.toLowerCase())) userMap.set(u.username.toLowerCase(), u); });
-            d.users = Array.from(userMap.values());
-
-            // Merge polygons
-            const polyMap = new Map();
-            (d.polygons || []).forEach(p => { if (p && p.id && !delPolySet.has(p.id)) polyMap.set(p.id, p); });
-            (payload.polygons || []).forEach(p => { if (p && p.id && !delPolySet.has(p.id)) polyMap.set(p.id, p); });
-            d.polygons = Array.from(polyMap.values());
-
-            d.last_synced = new Date().toISOString();
-
-            await this.putDirectCloud(d);
-            await this.applyCloudData(d);
-            return true;
+            const d = await this.fetchDirectCloud();
+            if (d) {
+                await this.applyCloudData(d);
+                return { success: true, count: (d.polygons || []).length, readOnlyFallback: true };
+            }
         } catch (e) {}
 
         return false;
