@@ -1,0 +1,12 @@
+{
+  "name": "tn-forest-rfrl-survey",
+  "version": "4.3.0",
+  "description": "Tamil Nadu Forest Department RF/RL Boundary Survey & Cloud Sync Engine (3500+ Boundaries Scale)",
+  "main": "api/sync.js",
+  "dependencies": {
+    "pg": "^8.13.0"
+  },
+  "engines": {
+    "node": ">=18.x"
+  }
+}

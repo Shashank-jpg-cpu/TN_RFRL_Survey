@@ -663,9 +663,6 @@ class SurveyDB {
                     const k = `${(p.division || '').toLowerCase().trim()}:::${(p.name || '').toLowerCase().trim()}`;
                     if (delSet.has(p.id) || pendingDeleteIds.has(p.id) || pendingDeleteKeys.has(k)) continue;
 
-                    if (!p.originalCoordinates && p.coordinates) {
-                        p.originalCoordinates = JSON.parse(JSON.stringify(p.coordinates));
-                    }
                     const local = localKeyMap.get(k);
                     if (!local) {
                         toUpsert.push(p);
@@ -703,29 +700,61 @@ class SurveyDB {
         }
     }
 
-    async pullFromCloud() {
+    async pullFromCloud(options = {}) {
         if (!navigator.onLine) return false;
         let cloudData = null;
+        let storageEngine = 'jstash';
 
-        // Try primary /api/sync
+        // Try primary /api/sync with automatic division scoping & pagination (supports 3,500+ KMLs)
         try {
-            const res = await fetch(this.getApiUrl(), { method: 'GET', cache: 'no-store' });
-            if (res.ok) {
+            const currentUser = this.getCurrentUser();
+            const divParam = (currentUser && (currentUser.role === 'DFO' || currentUser.role === 'FIELD_OFFICER') && currentUser.division)
+                ? `&division=${encodeURIComponent(currentUser.division)}`
+                : '';
+
+            let offset = 0;
+            const limit = 100;
+            let hasMore = true;
+            let allPolys = [];
+            let baseData = null;
+
+            while (hasMore) {
+                const url = `${this.getApiUrl()}?offset=${offset}&limit=${limit}${divParam}`;
+                const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+                if (!res.ok) break;
                 const json = await res.json();
-                if (json && json.success && json.data) {
-                    cloudData = json.data;
+                if (!json || !json.success || !json.data) break;
+
+                storageEngine = json.storageEngine || storageEngine;
+                if (!baseData) baseData = json.data;
+                if (Array.isArray(json.data.polygons)) {
+                    allPolys = allPolys.concat(json.data.polygons);
                 }
+
+                if (options && typeof options.onProgress === 'function' && json.totalPolygons) {
+                    options.onProgress(allPolys.length, json.totalPolygons, 'download');
+                }
+
+                if (json.hasMore && typeof json.nextOffset === 'number' && json.nextOffset > offset) {
+                    offset = json.nextOffset;
+                } else {
+                    hasMore = false;
+                }
+            }
+
+            if (baseData) {
+                cloudData = { ...baseData, polygons: allPolys };
             }
         } catch (e) {}
 
-        // Fallback: Direct Persistent Cloud Storage
+        // Fallback: Direct Persistent Cloud Storage (only when JStash bin holds small store)
         if (!cloudData) {
             cloudData = await this.fetchDirectCloud();
         }
 
         if (cloudData) {
             await this.applyCloudData(cloudData);
-            return true;
+            return { success: true, count: (cloudData.polygons || []).length, storageEngine };
         }
         return false;
     }
@@ -815,7 +844,9 @@ class SurveyDB {
                         Number(Number(c[1]).toFixed(6))
                     ]);
                 }
-                delete copy.originalCoordinates;
+                if (!(copy.stage1_status === 'COMPLETED' || copy.stage1Coordinates || copy.stage2Coordinates)) {
+                    delete copy.originalCoordinates;
+                }
                 return copy;
             });
 
@@ -835,38 +866,93 @@ class SurveyDB {
             });
         }
 
-        const payload = {
-            action: 'sync_data',
-            sender_role: currentUser ? currentUser.role : 'ADMIN',
-            users: users,
-            polygons: cleanPolygons,
-            pending_surveys: pending_surveys,
-            deleted_survey_ids: options.deletedSurveyId ? [options.deletedSurveyId] : [],
-            deleted_polygon_ids: Array.from(delPolyIdSet),
-            deleted_polygon_items: delItems,
-            deletedPolygonId: options.deletedPolygonId || null,
-            deletedPolygonName: options.deletedPolygonName || null,
-            deletedPolygonDivision: options.deletedPolygonDivision || null,
-            purge_all_polygons: Boolean(options.purge_all_polygons),
-            deleted_user_ids: options.deletedUserId ? [options.deletedUserId] : []
-        };
-
-        // Primary API sync
-        try {
-            const res = await fetch(this.getApiUrl(), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            });
-            if (res.ok) {
-                const json = await res.json();
-                if (json && json.success && json.data) {
-                    this.clearPendingDeletes();
-                    await this.applyCloudData(json.data);
-                    return { success: true, count: (json.data.polygons || []).length };
+        // Chunk uploads dynamically (max 20 polygons AND max ~1.2 MB per POST) so 3,500+ KMLs never hit 4.5MB serverless limits
+        const chunks = [];
+        if (cleanPolygons.length === 0) {
+            chunks.push([]);
+        } else {
+            let currentBatch = [];
+            let currentBytes = 0;
+            for (const poly of cleanPolygons) {
+                const polySize = JSON.stringify(poly).length;
+                if (currentBatch.length > 0 && (currentBatch.length >= 20 || (currentBytes + polySize) > 1200000)) {
+                    chunks.push(currentBatch);
+                    currentBatch = [];
+                    currentBytes = 0;
                 }
-            } else {
-                console.warn('syncCloud POST error status:', res.status);
+                currentBatch.push(poly);
+                currentBytes += polySize;
+            }
+            if (currentBatch.length > 0) chunks.push(currentBatch);
+        }
+
+        // Primary API sync (chunked uploads followed by authoritative pull)
+        try {
+            let lastJson = null;
+            let uploadedSoFar = 0;
+
+            for (let i = 0; i < chunks.length; i++) {
+                const isFirst = (i === 0);
+                const isMultiChunk = (chunks.length > 1);
+                const payload = {
+                    action: 'sync_data',
+                    sender_role: currentUser ? currentUser.role : 'ADMIN',
+                    users: isFirst ? users : [],
+                    polygons: chunks[i],
+                    pending_surveys: isFirst ? pending_surveys : [],
+                    deleted_survey_ids: isFirst && options.deletedSurveyId ? [options.deletedSurveyId] : [],
+                    deleted_polygon_ids: isFirst ? Array.from(delPolyIdSet) : [],
+                    deleted_polygon_items: isFirst ? delItems : [],
+                    deletedPolygonId: isFirst ? (options.deletedPolygonId || null) : null,
+                    deletedPolygonName: isFirst ? (options.deletedPolygonName || null) : null,
+                    deletedPolygonDivision: isFirst ? (options.deletedPolygonDivision || null) : null,
+                    purge_all_polygons: isFirst ? Boolean(options.purge_all_polygons) : false,
+                    deleted_user_ids: isFirst && options.deletedUserId ? [options.deletedUserId] : [],
+                    skipFetchAll: isMultiChunk || (chunks[i].length > 0)
+                };
+
+                const res = await fetch(this.getApiUrl(), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                const json = await res.json().catch(() => null);
+                if (!res.ok) {
+                    console.warn('syncCloud POST error status:', res.status, json);
+                    if (res.status === 413 || (json && json.code === 'CLOUD_LIMIT_413')) {
+                        return { success: false, code: 'CLOUD_LIMIT_413', error: (json && json.error) || 'Cloud storage bin full (~100KB JStash limit). Connect PostgreSQL DATABASE_URL in Vercel Storage.' };
+                    }
+                    lastJson = null;
+                    break;
+                }
+
+                lastJson = json;
+                uploadedSoFar += chunks[i].length;
+                if (options && typeof options.onProgress === 'function' && cleanPolygons.length > 0) {
+                    options.onProgress(uploadedSoFar, cleanPolygons.length, 'upload');
+                }
+            }
+
+            if (lastJson && lastJson.success) {
+                this.clearPendingDeletes();
+
+                // Mark pushed polygons as synced locally so applyCloudData treats them cleanly
+                const unsyncedOrig = (polygons || []).filter(p => p && p._unsynced === true);
+                if (unsyncedOrig.length > 0) {
+                    await this.bulkPut('polygons', unsyncedOrig, { fromCloud: true });
+                }
+
+                if (lastJson.data && !lastJson.hasMore && !chunks.some(c => c.length > 0)) {
+                    await this.applyCloudData(lastJson.data);
+                    return { success: true, count: (lastJson.data.polygons || []).length, storageEngine: lastJson.storageEngine };
+                }
+
+                const pulled = await this.pullFromCloud(options);
+                if (pulled && pulled.success) {
+                    return pulled;
+                }
+                return { success: true, count: lastJson.totalPolygons || 0, storageEngine: lastJson.storageEngine };
             }
         } catch (e) {
             console.warn('syncCloud fetch error:', e);

@@ -1,7 +1,8 @@
 // api/sync.js - Universal Master Cloud Sync Engine for ALL 51 TN Forest Divisions
-// Ultra-Reliable High-Speed Persistent Cloud Database for Boundaries, Staff, Revisions & Sessions
+// Supports PostgreSQL (3,500+ RF/RL Boundaries) & Legacy Compressed JStash Store
 
 const zlib = require('zlib');
+const pgStore = require('../lib/pg-store');
 
 const JSTASH_READ_URL = 'https://j.jstash.app/Himsc1yr2Ug6G6pQkGUv3w';
 const JSTASH_PUT_URL = 'https://api.jstash.app/v1/bins/Himsc1yr2Ug6G6pQkGUv3w';
@@ -113,6 +114,8 @@ async function fetchMasterStore() {
     return JSON.parse(JSON.stringify(DEFAULT_STORE));
 }
 
+let lastPutStatus = 200;
+
 async function putMasterStore(data) {
     try {
         data.last_synced = new Date().toISOString();
@@ -128,7 +131,9 @@ async function putMasterStore(data) {
                         Number(Number(c[1]).toFixed(6))
                     ]);
                 }
-                delete p.originalCoordinates;
+                if (!(p.stage1_status === 'COMPLETED' || p.stage1Coordinates || p.stage2Coordinates)) {
+                    delete p.originalCoordinates;
+                }
                 delete p._unsynced;
                 delete p._explicitUpload;
             });
@@ -171,20 +176,24 @@ async function putMasterStore(data) {
             headers: JSTASH_HEADERS,
             body: payloadToSend
         });
+        lastPutStatus = res.status;
 
         if (!res.ok) {
             console.error('JStash PUT error status:', res.status, await res.text());
         }
 
         // Background secondary backup to ntfy.sh (fire and forget)
-        fetch(NTFY_BACKUP_URL, {
-            method: 'POST',
-            body: payloadToSend
-        }).catch(() => {});
+        if (res.ok) {
+            fetch(NTFY_BACKUP_URL, {
+                method: 'POST',
+                body: payloadToSend
+            }).catch(() => {});
+        }
 
         return res.ok;
     } catch (e) {
         console.error('Error saving master store:', e.message);
+        lastPutStatus = 500;
         return false;
     }
 }
@@ -202,11 +211,72 @@ module.exports = async function handler(req, res) {
         return;
     }
 
+    // -------------------------------------------------------------
+    // SCALABLE POSTGRESQL CLOUD ENGINE (3,500+ KML Boundaries)
+    // Automatically active when DATABASE_URL or POSTGRES_URL is set
+    // -------------------------------------------------------------
+    if (pgStore && pgStore.isConfigured()) {
+        try {
+            if (req.method === 'GET') {
+                const pgRes = await pgStore.handleGet(req.query || {}, fetchMasterStore, DEFAULT_STORE.users);
+                return res.status(200).json(pgRes);
+            }
+            if (req.method === 'POST') {
+                const body = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
+                const action = body.action || 'sync_data';
+
+                if (action === 'acquire_session' || action === 'heartbeat' || action === 'release_session') {
+                    const sessRes = await pgStore.handleSessionAction(action, body, fetchMasterStore, DEFAULT_STORE.users);
+                    return res.status(sessRes.status).json(sessRes.body);
+                }
+                if (action === 'delete_polygon') {
+                    const delRes = await pgStore.handleDeletePolygon(body, fetchMasterStore, DEFAULT_STORE.users);
+                    return res.status(delRes.status).json(delRes.body);
+                }
+                const syncRes = await pgStore.handleSyncData(body, fetchMasterStore, DEFAULT_STORE.users);
+                return res.status(syncRes.status).json(syncRes.body);
+            }
+        } catch (pgErr) {
+            console.error('PostgreSQL sync error:', pgErr);
+            return res.status(500).json({ success: false, error: pgErr.message });
+        }
+    }
+
     if (req.method === 'GET') {
         const store = await fetchMasterStore();
+        const query = req.query || {};
+        const divisionParam = query.division ? String(query.division).trim().toLowerCase() : '';
+        const divShort = divisionParam.replace(/\s*division\s*$/i, '').trim();
+
+        let filteredPolys = store.polygons || [];
+        if (divisionParam && divisionParam !== 'all') {
+            filteredPolys = filteredPolys.filter(p => {
+                const pd = (p.division || '').toLowerCase().trim();
+                const pdShort = pd.replace(/\s*division\s*$/i, '').trim();
+                return pd === divisionParam || pdShort === divShort;
+            });
+        }
+
+        const totalPolygons = filteredPolys.length;
+        const limitRaw = query.limit !== undefined ? Number(query.limit) : totalPolygons;
+        const offsetRaw = query.offset !== undefined ? Number(query.offset) : 0;
+        const limit = (Number.isFinite(limitRaw) && limitRaw > 0) ? limitRaw : Math.max(100, totalPolygons);
+        const offset = (Number.isFinite(offsetRaw) && offsetRaw >= 0) ? offsetRaw : 0;
+        const pagePolys = filteredPolys.slice(offset, offset + limit);
+        const hasMore = (offset + pagePolys.length) < totalPolygons;
+
         return res.status(200).json({
             success: true,
-            data: store,
+            storageEngine: 'jstash',
+            totalPolygons,
+            offset,
+            limit,
+            hasMore,
+            nextOffset: hasMore ? offset + pagePolys.length : null,
+            data: {
+                ...store,
+                polygons: pagePolys
+            },
             timestamp: new Date().toISOString()
         });
     }
@@ -540,10 +610,20 @@ module.exports = async function handler(req, res) {
 
             const saved = await putMasterStore(store);
 
+            if (!saved && lastPutStatus === 413) {
+                return res.status(413).json({
+                    success: false,
+                    code: 'CLOUD_LIMIT_413',
+                    error: 'Legacy JStash bin (~100KB limit) is full. Connect Neon/Supabase PostgreSQL DATABASE_URL in Vercel Storage to store 3,500+ boundaries.'
+                });
+            }
+
             return res.status(saved ? 200 : 502).json({
                 success: saved,
+                storageEngine: 'jstash',
+                totalPolygons: (store.polygons || []).length,
                 message: saved ? 'Universal cloud sync completed successfully' : 'Cloud storage rejected update',
-                data: store
+                data: body.skipFetchAll ? undefined : store
             });
         } catch (err) {
             console.error('Sync POST error:', err);

@@ -3697,8 +3697,23 @@ async function batchImportPlacemarks(placemarks, targetDiv, targetRange) {
     updateAdminKpiCounts();
     filterAdminBoundaries();
 
+    let syncRes = null;
     if (navigator.onLine && window.surveyDB && window.surveyDB.syncCloud) {
-        try { await window.surveyDB.syncCloud(); } catch(e) {}
+        try {
+            syncRes = await window.surveyDB.syncCloud({
+                onProgress: (done, total, phase) => {
+                    showToastNotification(phase === 'upload'
+                        ? `Uploading to cloud: ${done} / ${total} boundaries...`
+                        : `Syncing cloud: ${done} / ${total} boundaries...`);
+                }
+            });
+        } catch(e) {}
+    }
+
+    if (syncRes && syncRes.code === 'CLOUD_LIMIT_413') {
+        alert('Saved locally, but Cloud Storage Limit Reached:\n\n' + (syncRes.error || 'Connect Neon/Supabase PostgreSQL DATABASE_URL in Vercel Storage to hold 3,500+ boundaries.'));
+        switchAdminTab('MONITOR');
+        return;
     }
 
     showToastNotification(`✓ Successfully batch imported ${toSave.length} boundaries into ${targetDiv}!`);
@@ -3885,12 +3900,21 @@ window.handleAdminKmlFileUpload = async function(e) {
     updateAdminKpiCounts();
     filterAdminBoundaries();
 
+    let syncRes = null;
     if (navigator.onLine && window.surveyDB && window.surveyDB.syncCloud) {
         try {
-            await window.surveyDB.syncCloud();
+            syncRes = await window.surveyDB.syncCloud();
         } catch (syncErr) {
             console.warn('Sync cloud background notice:', syncErr);
         }
+    }
+
+    if (syncRes && syncRes.code === 'CLOUD_LIMIT_413') {
+        alert('Saved locally, but Cloud Storage Limit Reached:\n\n' + (syncRes.error || 'Connect Neon/Supabase PostgreSQL DATABASE_URL in Vercel Storage to hold 3,500+ boundaries.'));
+        document.getElementById('adminUploadBoundaryName').value = '';
+        e.target.value = '';
+        switchAdminTab('MONITOR');
+        return;
     }
 
     showToastNotification(`✓ Successfully saved "${cleanBName}" (${bType}) to ${targetDiv} (${targetRange} Range)!`);
