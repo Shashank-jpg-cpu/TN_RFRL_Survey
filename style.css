@@ -26,6 +26,7 @@ body {
     background-color: var(--bg-dark);
     color: var(--text-main);
     height: 100vh;
+    height: 100dvh;
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -47,7 +48,15 @@ body {
 .header-left {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+}
+
+.header-titles {
+    min-width: 0;
+    overflow: hidden;
 }
 
 .logo-badge {
@@ -1970,33 +1979,65 @@ body {
 
 @media (max-width: 768px) {
     .btn-header-logout {
-        padding: 6px 10px !important;
-        font-size: 11px !important;
+        padding: 5px 8px !important;
+        font-size: 10.5px !important;
         gap: 4px !important;
+        flex-shrink: 0 !important;
     }
     .hide-mobile {
         display: none !important;
     }
     .header-right {
-        gap: 6px !important;
+        gap: 5px !important;
         flex-shrink: 0 !important;
     }
     .app-header {
-        padding: 0 8px !important;
-        overflow-x: hidden !important;
+        padding: 0 6px !important;
+        gap: 6px !important;
+        overflow: hidden !important;
+    }
+    .header-titles h1 {
+        white-space: nowrap !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
     }
 }
 
 @media (max-width: 480px) {
-    .header-titles h1 {
+    .logo-badge {
+        width: 24px !important;
+        height: 24px !important;
         font-size: 12px !important;
+        flex-shrink: 0 !important;
+    }
+    .header-left {
+        gap: 6px !important;
+    }
+    .header-titles h1 {
+        font-size: 10.5px !important;
+        letter-spacing: 0 !important;
     }
     .header-titles h2 {
         display: none !important;
     }
+    .header-right {
+        gap: 4px !important;
+    }
+    .status-pill {
+        padding: 3px 5px !important;
+    }
+    .role-badge {
+        font-size: 8.5px !important;
+        padding: 2px 4px !important;
+    }
+    .btn-refresh-header {
+        padding: 4px 7px !important;
+        font-size: 10px !important;
+    }
     .btn-header-logout {
-        padding: 5px 8px !important;
-        font-size: 11px !important;
+        padding: 4px 7px !important;
+        font-size: 10px !important;
+        gap: 3px !important;
     }
     .btn-header-logout .logout-label {
         display: inline !important;
@@ -2302,13 +2343,17 @@ html.user-authenticated #mainContainer { display: flex !important; }
 /* FULL-SCREEN WIDE ADMIN EXECUTIVE DASHBOARD                               */
 /* ========================================================================= */
 .admin-dashboard-fullview {
-    width: 100vw;
-    min-height: calc(100vh - 54px);
-    max-height: calc(100vh - 54px);
+    width: 100%;
+    flex: 1 1 0;
+    min-height: 0;
+    height: calc(100vh - 58px);
+    height: calc(100dvh - 58px);
+    max-height: calc(100dvh - 58px);
     background: #08121e;
     color: #f8fafc;
     overflow-y: auto;
-    padding: 20px 30px;
+    -webkit-overflow-scrolling: touch;
+    padding: 20px 30px 48px 30px;
     box-sizing: border-box;
 }
 
@@ -2786,13 +2831,32 @@ html.user-authenticated #mainContainer { display: flex !important; }
 
 @media (max-width: 768px) {
     .admin-dashboard-fullview {
-        padding: 12px;
+        height: calc(100vh - 50px);
+        height: calc(100dvh - 50px);
+        max-height: calc(100dvh - 50px);
+        padding: 12px 12px 110px 12px !important;
     }
     .admin-kpi-wide-grid {
         grid-template-columns: 1fr 1fr;
     }
     .admin-upload-grid {
         grid-template-columns: 1fr;
+    }
+    .staff-directory-grid {
+        grid-template-columns: 1fr;
+    }
+    .column-checkboxes-wide {
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+    }
+    .export-actions-row {
+        flex-direction: column;
+        width: 100%;
+        gap: 10px;
+    }
+    .export-actions-row button {
+        width: 100%;
+        justify-content: center;
     }
 }
 
@@ -3067,7 +3131,90 @@ html.user-authenticated #mainContainer { display: flex !important; }
 
 @media (max-width: 640px) {
     .lang-pill-btn {
-        font-size: 10px;
-        padding: 3px 7px;
+        font-size: 9px;
+        padding: 3px 5px;
+    }
+}
+
+/* ========================================================================= */
+/* TAMIL TYPOGRAPHY SCALING (Keeps Tamil text same physical size as English)*/
+/* ========================================================================= */
+html[lang="ta"] body {
+    font-size: 12.5px;
+}
+
+html[lang="ta"] .header-titles h1 {
+    font-size: 11.5px;
+    letter-spacing: 0.1px;
+}
+
+html[lang="ta"] .header-titles h2 {
+    font-size: 9.5px;
+}
+
+html[lang="ta"] .admin-dash-title {
+    font-size: 17px;
+}
+
+html[lang="ta"] .kpi-wide-content .kpi-label {
+    font-size: 9.5px;
+    letter-spacing: 0;
+    line-height: 1.25;
+    text-transform: none;
+}
+
+html[lang="ta"] .btn-dash-tab,
+html[lang="ta"] .btn-admin-map-toggle,
+html[lang="ta"] .btn-sync-cloud-action,
+html[lang="ta"] .btn-refresh-header,
+html[lang="ta"] .btn-header-logout,
+html[lang="ta"] .lang-pill-btn,
+html[lang="ta"] .btn-role-tab,
+html[lang="ta"] .btn-field-tab,
+html[lang="ta"] .btn-cap-mode {
+    font-size: 10.5px !important;
+    letter-spacing: 0 !important;
+    line-height: 1.25 !important;
+}
+
+html[lang="ta"] .admin-wide-table th {
+    font-size: 9.5px;
+    letter-spacing: 0;
+    text-transform: none;
+    line-height: 1.25;
+}
+
+html[lang="ta"] .admin-wide-table td,
+html[lang="ta"] .form-group label,
+html[lang="ta"] .filter-field label,
+html[lang="ta"] .col-check-item,
+html[lang="ta"] .detail-label,
+html[lang="ta"] .details-row,
+html[lang="ta"] .form-control {
+    font-size: 11px;
+    line-height: 1.3;
+}
+
+html[lang="ta"] .btn-primary,
+html[lang="ta"] .btn-success,
+html[lang="ta"] .btn-danger,
+html[lang="ta"] .btn-secondary,
+html[lang="ta"] .btn-accent,
+html[lang="ta"] .btn-warning {
+    font-size: 11px;
+    line-height: 1.25;
+}
+
+@media (max-width: 480px) {
+    html[lang="ta"] .header-titles h1 {
+        font-size: 9.5px !important;
+    }
+    html[lang="ta"] .lang-pill-btn {
+        font-size: 8.5px !important;
+        padding: 3px 5px !important;
+    }
+    html[lang="ta"] .btn-header-logout {
+        font-size: 9px !important;
+        padding: 4px 6px !important;
     }
 }
