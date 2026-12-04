@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tn-forest-survey-v43';
+const CACHE_NAME = 'tn-forest-survey-v44';
 const TILE_CACHE = 'tn-forest-tiles-v2';
 
 const ASSETS_TO_CACHE = [
@@ -6,6 +6,7 @@ const ASSETS_TO_CACHE = [
   './index.html',
   './style.css',
   './db.js',
+  './i18n.js',
   './app.js',
   './tn_offline_basemap.js',
   './tn_divisions_ranges.js',

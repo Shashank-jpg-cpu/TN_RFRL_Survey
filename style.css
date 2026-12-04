@@ -3021,3 +3021,53 @@ html.user-authenticated #mainContainer { display: flex !important; }
 .admin-page-select:focus {
     border-color: #38bdf8;
 }
+
+/* Bilingual Switch Pill (Tamil + Simple English) */
+.lang-switch-group {
+    display: inline-flex;
+    align-items: center;
+    background: rgba(15, 23, 42, 0.9);
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    border-radius: 999px;
+    padding: 2px;
+    gap: 2px;
+    flex-shrink: 0;
+}
+
+.lang-pill-btn {
+    border: none;
+    background: transparent;
+    color: #cbd5e1;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 4px 9px;
+    border-radius: 999px;
+    cursor: pointer;
+    line-height: 1.2;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+}
+
+.lang-pill-btn:hover {
+    color: #ffffff;
+}
+
+.lang-pill-btn.active {
+    background: linear-gradient(135deg, #0284c7, #0ea5e9);
+    color: #ffffff;
+    box-shadow: 0 1px 6px rgba(14, 165, 233, 0.45);
+}
+
+.login-lang-bar {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    margin-bottom: 8px;
+}
+
+@media (max-width: 640px) {
+    .lang-pill-btn {
+        font-size: 10px;
+        padding: 3px 7px;
+    }
+}

@@ -3127,7 +3127,7 @@ function showToastNotification(msg) {
         toast.style.cssText = 'position:fixed; top:65px; left:50%; transform:translateX(-50%); background:#0284c7; color:#fff; padding:8px 18px; border-radius:30px; font-size:12px; font-weight:700; z-index:999999; box-shadow:0 4px 20px rgba(0,0,0,0.6); pointer-events:none; transition:opacity 0.3s; opacity:0;';
         document.body.appendChild(toast);
     }
-    toast.textContent = msg;
+    toast.textContent = (typeof window.tnTranslate === 'function') ? window.tnTranslate(msg) : msg;
     toast.style.opacity = '1';
     setTimeout(() => {
         if (toast) toast.style.opacity = '0';
@@ -4225,10 +4225,10 @@ function renderAdminBoundaryCards() {
             <td>
                 <div style="display: flex; align-items: center; gap: 8px;">
                     ${badgeHtml}
-                    <b style="color: #38bdf8; font-size: 13px;">${p.name}</b>
+                    <b data-no-i18n="true" style="color: #38bdf8; font-size: 13px;">${p.name}</b>
                 </div>
             </td>
-            <td><b>${p.division}</b></td>
+            <td><b data-no-i18n="true">${p.division}</b></td>
             <td>${p.range ? p.range + ' Range' : '<span style="color:#64748b;">General</span>'}</td>
             <td style="text-align: right; font-weight: 700; color: #fbbf24;">${areaHa} Ha</td>
             <td style="text-align: center;"><span style="background: rgba(255,255,255,0.06); padding: 2px 7px; border-radius: 4px;">${p.coordinates ? p.coordinates.length : 0}</span></td>
