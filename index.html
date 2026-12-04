@@ -24,17 +24,21 @@
         (function() {
             try {
                 var s = localStorage.getItem('tn_forest_survey_session_v4');
-                if (s && JSON.parse(s)) {
+                var parsed = s ? JSON.parse(s) : null;
+                if (parsed) {
                     document.documentElement.classList.add('user-authenticated');
+                    if (parsed.role === 'ADMIN') {
+                        document.documentElement.classList.add('admin-dashboard-active');
+                    }
                 }
             } catch(e) {}
         })();
     </script>
-    <link rel="stylesheet" href="style.css?v=46">
+    <link rel="stylesheet" href="style.css?v=47">
     <script>
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {
-                navigator.serviceWorker.register('sw.js?v=46').then(reg => {
+                navigator.serviceWorker.register('sw.js?v=47').then(reg => {
                     reg.update();
                 }).catch(err => console.log('SW reg error:', err));
             });
@@ -1102,9 +1106,9 @@
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="tn_offline_basemap.js"></script>
     <script src="tn_divisions_ranges.js"></script>
-    <script src="db.js?v=46"></script>
-    <script src="i18n.js?v=46"></script>
-    <script src="app.js?v=46"></script>
+    <script src="db.js?v=47"></script>
+    <script src="i18n.js?v=47"></script>
+    <script src="app.js?v=47"></script>
     <!-- Mobile App Installation Guide Modal -->
     <div id="installGuideModal" class="custom-modal" style="display: none;">
         <div class="modal-content rtk-modal-content">

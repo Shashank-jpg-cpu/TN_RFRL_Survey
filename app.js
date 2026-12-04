@@ -499,6 +499,7 @@ async function checkAuthSession() {
 
     if (!user) {
         document.documentElement.classList.remove('user-authenticated');
+        document.documentElement.classList.remove('admin-dashboard-active');
         if (loginScreen) loginScreen.style.display = 'flex';
         if (appHeader) appHeader.style.display = 'none';
         if (mainContainer) mainContainer.style.display = 'none';
@@ -513,9 +514,11 @@ async function checkAuthSession() {
     if (appHeader) appHeader.style.display = 'flex';
 
     if (user.role === 'ADMIN') {
+        document.documentElement.classList.add('admin-dashboard-active');
         if (adminDashView) adminDashView.style.display = 'block';
         if (mainContainer) mainContainer.style.display = 'none';
     } else {
+        document.documentElement.classList.remove('admin-dashboard-active');
         if (adminDashView) adminDashView.style.display = 'none';
         if (mainContainer) mainContainer.style.display = 'flex';
     }
@@ -671,6 +674,7 @@ function closeInstallGuideModal() {
 // -------------------------------------------------------------------------
 async function setupDfoPortal() {
     clearActiveBoundaryMap();
+    document.documentElement.classList.remove('admin-dashboard-active');
     // 1. Cleanly isolate views (DFO only sees Satellite Map & DFO Survey Controls)
     const adminDashView = document.getElementById('adminDashboardView');
     const mainContainer = document.getElementById('mainContainer');
@@ -2430,6 +2434,7 @@ window.submitFieldRfRevision = async function() {
 
 async function setupFieldPortal() {
     clearActiveBoundaryMap();
+    document.documentElement.classList.remove('admin-dashboard-active');
     // 1. Cleanly isolate views (Field Staff only sees Satellite Map & Field Controls)
     const adminDashView = document.getElementById('adminDashboardView');
     const mainContainer = document.getElementById('mainContainer');
@@ -3242,6 +3247,7 @@ async function setupAdminPortal() {
     document.getElementById('fieldPanel').style.display = 'none';
 
     // Show full-width executive dashboard by default
+    document.documentElement.classList.add('admin-dashboard-active');
     const adminDashView = document.getElementById('adminDashboardView');
     const mainContainer = document.getElementById('mainContainer');
     if (adminDashView) adminDashView.style.display = 'block';
@@ -3264,6 +3270,7 @@ window.toggleAdminMapView = function() {
 
     if (adminDashView.style.display !== 'none') {
         // Switch to Full Satellite Map View
+        document.documentElement.classList.remove('admin-dashboard-active');
         adminDashView.style.display = 'none';
         mainContainer.style.display = 'flex';
         if (btnReturn) btnReturn.style.display = 'inline-flex';
@@ -3274,6 +3281,7 @@ window.toggleAdminMapView = function() {
         }
     } else {
         // Return to Admin Full-Screen Dashboard
+        document.documentElement.classList.add('admin-dashboard-active');
         mainContainer.style.display = 'none';
         adminDashView.style.display = 'block';
         if (btnReturn) btnReturn.style.display = 'none';
@@ -4362,6 +4370,7 @@ window.deleteAdminBoundary = async function(polyId) {
 };
 
 window.auditAndInspectBoundaryOnMap = async function(polyId) {
+    document.documentElement.classList.remove('admin-dashboard-active');
     const adminDashView = document.getElementById('adminDashboardView');
     const mainContainer = document.getElementById('mainContainer');
     const btnReturn = document.getElementById('btnReturnAdminDash');
