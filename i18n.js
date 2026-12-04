@@ -600,30 +600,25 @@
     function translateText(raw) {
         if (raw === null || raw === undefined) return raw;
         const str = String(raw);
+        if (currentLang === 'en') return str;
         const trimmed = normalizeSpaces(str);
         if (!trimmed) return raw;
 
         // 1. Exact dictionary match
         const exact = EXACT_DICT[trimmed];
-        if (exact) {
-            const out = exact[currentLang] || trimmed;
-            // Preserve leading/trailing single whitespace if inside inline HTML spans
+        if (exact && exact.ta) {
             const lead = /^\s/.test(str) ? ' ' : '';
             const trail = /\s$/.test(str) ? ' ' : '';
-            return lead + out + trail;
+            return lead + exact.ta + trail;
         }
 
         // 2. Regex template match
         for (const p of REGEX_PATTERNS) {
             const m = trimmed.match(p.re);
-            if (m) {
-                const fn = p[currentLang];
-                if (typeof fn === 'function') {
-                    const out = fn(...m);
-                    const lead = /^\s/.test(str) ? ' ' : '';
-                    const trail = /\s$/.test(str) ? ' ' : '';
-                    return lead + out + trail;
-                }
+            if (m && typeof p.ta === 'function') {
+                const lead = /^\s/.test(str) ? ' ' : '';
+                const trail = /\s$/.test(str) ? ' ' : '';
+                return lead + p.ta(...m) + trail;
             }
         }
 
