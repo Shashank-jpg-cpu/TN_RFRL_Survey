@@ -5113,36 +5113,20 @@ function formatDistLabel(meters) {
 function getNextPillarTarget(lat, lon) {
     const hasGps = typeof lat === 'number' && typeof lon === 'number' && !isNaN(lat) && !isNaN(lon);
 
-    // 1. Edit Assigned RF mode
+    // 1. Edit Assigned RF mode: always measure from Live GPS to the currently selected point
     if (fieldActiveBoundaryData && Array.isArray(fieldActiveBoundaryData.coordinates) && fieldActiveBoundaryData.coordinates.length > 0) {
         const coords = fieldActiveBoundaryData.coordinates;
         let currIdx = (fieldSelectedVertexIndex !== null && fieldSelectedVertexIndex >= 0 && fieldSelectedVertexIndex < coords.length)
             ? fieldSelectedVertexIndex
             : 0;
-        let nextIdx = (currIdx + 1) % coords.length;
-
         const currPt = coords[currIdx];
-        const nextPt = coords[nextIdx];
-        const spanMeters = calcGpsMeters(currPt[1], currPt[0], nextPt[1], nextPt[0]);
 
         if (hasGps) {
-            // Check nearest cairn on this RF to see if officer is actually on-site (< 5 km)
-            let nearestIdx = 0;
-            let nearestDist = Infinity;
-            for (let i = 0; i < coords.length; i++) {
-                const d = calcGpsMeters(lat, lon, coords[i][1], coords[i][0]);
-                if (d < nearestDist) { nearestDist = d; nearestIdx = i; }
-            }
-            if (nearestDist <= 5000) {
-                const targetIdx = (fieldSelectedVertexIndex !== null && fieldSelectedVertexIndex >= 0) ? nextIdx : nearestIdx;
-                const tPt = coords[targetIdx];
-                const gpsMeters = calcGpsMeters(lat, lon, tPt[1], tPt[0]);
-                return { mode: 'EDIT_RF', isLiveGps: true, fromPillar: currIdx + 1, pillarNum: targetIdx + 1, distMeters: gpsMeters };
-            }
+            const gpsMeters = calcGpsMeters(lat, lon, currPt[1], currPt[0]);
+            return { mode: 'EDIT_RF', isLiveGps: true, pillarNum: currIdx + 1, distMeters: gpsMeters };
         }
 
-        // Desk / off-site mode (> 5 km away or no GPS): show exact boundary distance between consecutive pillars!
-        return { mode: 'EDIT_RF', isLiveGps: false, fromPillar: currIdx + 1, pillarNum: nextIdx + 1, distMeters: spanMeters };
+        return { mode: 'EDIT_RF', isLiveGps: false, pillarNum: currIdx + 1, distMeters: null };
     }
 
     // 2. New Ground Survey mode
@@ -5163,22 +5147,25 @@ function updateNextPillarDistance(lat, lon, allowVoice) {
     const newTextEl = document.getElementById('newSurveyNextDistText');
 
     if (!info) {
-        if (fieldTextEl) fieldTextEl.textContent = '—';
+        if (fieldTextEl) fieldTextEl.textContent = 'Waiting for GPS...';
         if (newRowEl) newRowEl.style.display = 'none';
         return;
     }
 
-    const label = formatDistLabel(info.distMeters);
     if (info.mode === 'EDIT_RF') {
-        if (fieldTextEl) {
-            fieldTextEl.textContent = info.isLiveGps
-                ? `#${info.pillarNum} (${label})`
-                : `#${info.fromPillar} → #${info.pillarNum} (${label})`;
+        if (!info.isLiveGps || info.distMeters === null) {
+            if (fieldTextEl) fieldTextEl.textContent = 'Waiting for GPS...';
+            return;
         }
-        if (allowVoice && info.isLiveGps && window.VoiceGuidance) {
+        const label = formatDistLabel(info.distMeters);
+        if (fieldTextEl) {
+            fieldTextEl.textContent = `${label} to #${info.pillarNum}`;
+        }
+        if (allowVoice && window.VoiceGuidance) {
             VoiceGuidance.announceNextPillarDistance(info.pillarNum, info.distMeters, false);
         }
     } else if (info.mode === 'NEW_RF') {
+        const label = formatDistLabel(info.distMeters);
         if (newRowEl) newRowEl.style.display = 'flex';
         if (newTextEl) newTextEl.textContent = `From Pillar #${info.pillarNum}: ${label}`;
     }
@@ -5197,14 +5184,13 @@ window.speakNextPillarNow = function () {
         );
         return;
     }
-    if (info.isLiveGps) {
+    if (info.isLiveGps && info.distMeters !== null) {
         VoiceGuidance.announceNextPillarDistance(info.pillarNum, info.distMeters, true);
     } else {
-        const rounded = Math.round(info.distMeters);
         VoiceGuidance.playTone('ping');
         VoiceGuidance.speak(
-            `${rounded} meters from Pillar ${info.fromPillar} to Pillar ${info.pillarNum}.`,
-            `தூண் ${info.fromPillar}-லிருந்து தூண் ${info.pillarNum}-க்கு ${rounded} மீட்டர் தூரம்.`
+            `Waiting for live GPS signal to measure distance to point ${info.pillarNum}.`,
+            `புள்ளி ${info.pillarNum} தூரத்தை அளக்க நேரலை ஜி.பி.எஸ் சிக்னலுக்காக காத்திருக்கிறது.`
         );
     }
 };

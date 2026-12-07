@@ -667,6 +667,13 @@
                             <span><i class="fa-solid fa-location-crosshairs text-cyan"></i> Editing <b id="fieldActivePointNum">Point #1</b></span>
                             <span id="fieldVertexStatusBadge" class="vertex-badge">Active Cairn</span>
                         </div>
+                        <div class="details-row" style="display:flex; align-items:center; justify-content:space-between; margin: 6px 0; padding: 6px 8px; background: rgba(14,165,233,0.12); border: 1px solid rgba(56,189,248,0.3); border-radius: 8px;">
+                            <span style="font-size: 0.8rem; color: #cbd5e1;">From Live GPS:</span>
+                            <span style="display:inline-flex; align-items:center; gap:6px;">
+                                <b id="fieldNextPillarText" class="text-cyan" style="font-size: 0.85rem;">Waiting for GPS...</b>
+                                <button type="button" class="btn-voice-mini" onclick="speakNextPillarNow()" title="Speak distance to selected point"><i class="fa-solid fa-volume-high"></i></button>
+                            </span>
+                        </div>
                         <div class="vertex-coord-editor">
                             <div class="coord-field">
                                 <label>Latitude (10 Decimals)</label>
