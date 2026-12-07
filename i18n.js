@@ -54,6 +54,10 @@
         "ADMIN": { en: "ADMIN", ta: "நிர்வாகி" },
         "DFO": { en: "DFO", ta: "DFO" },
         "FIELD": { en: "FIELD", ta: "களப் பணியாளர்" },
+        "Voice Guidance: ON": { en: "Voice Guidance: ON", ta: "குரல் வழிகாட்டி: ஆன்" },
+        "Voice Guidance: OFF": { en: "Voice Guidance: OFF", ta: "குரல் வழிகாட்டி: ஆஃப்" },
+        "Test Sound": { en: "Test Sound", ta: "ஒலி சோதனை" },
+        "Next Pillar:": { en: "Next Pillar:", ta: "அடுத்த தூண்:" },
 
         // Login Screen
         "Select Portal Role": { en: "Who is Logging In?", ta: "பதவியை தேர்வு செய்யவும்" },

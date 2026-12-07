@@ -3224,3 +3224,73 @@ html[lang="ta"] .btn-warning {
         padding: 2px 5px !important;
     }
 }
+
+/* Voice Guidance + Vibration Controls */
+.voice-guidance-bar {
+    display: flex;
+    gap: 6px;
+    margin: 8px 0 10px 0;
+}
+
+.voice-toggle-btn {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    border: 1px solid rgba(16, 185, 129, 0.45);
+    background: rgba(16, 185, 129, 0.14);
+    color: #34d399;
+    transition: all 0.2s ease;
+}
+
+.voice-toggle-btn.is-muted {
+    border-color: rgba(148, 163, 184, 0.35);
+    background: rgba(51, 65, 85, 0.55);
+    color: #94a3b8;
+}
+
+.btn-voice-test {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    background: rgba(14, 165, 233, 0.16);
+    color: #38bdf8;
+    white-space: nowrap;
+}
+
+.btn-speak-mini {
+    background: rgba(56, 189, 248, 0.16);
+    border: 1px solid rgba(56, 189, 248, 0.4);
+    color: #38bdf8;
+    border-radius: 6px;
+    padding: 2px 7px;
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.next-pillar-live-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: rgba(14, 165, 233, 0.12);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #e2e8f0;
+}

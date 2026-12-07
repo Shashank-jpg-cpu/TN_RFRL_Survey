@@ -291,6 +291,7 @@ function initMap() {
             });
             renderNewSurveyProgress();
             updateMapClickPrompts();
+            if (window.VoiceGuidance) VoiceGuidance.announcePillarSaved(ptNum, 0.5, false);
         }
     });
 }
@@ -2281,6 +2282,9 @@ window.selectFieldVertex = function(idx) {
     const lonInp = document.getElementById('fieldVertexLonInput');
     if (latInp) latInp.value = Number(c[1]).toFixed(10);
     if (lonInp) lonInp.value = Number(c[0]).toFixed(10);
+    if (liveGpsLocation && typeof updateNextPillarDistance === 'function') {
+        updateNextPillarDistance(liveGpsLocation.lat, liveGpsLocation.lon, false);
+    }
 };
 
 window.saveFieldVertexCoords = function() {
@@ -2312,6 +2316,7 @@ window.saveFieldVertexCoords = function() {
 
     map.panTo([lat, lon]);
     selectFieldVertex(fieldSelectedVertexIndex);
+    if (window.VoiceGuidance) VoiceGuidance.announcePillarSaved(fieldSelectedVertexIndex + 1, null, true);
     alert(`Cairn #${fieldSelectedVertexIndex + 1} coordinates fixed & updated to:\nLatitude: ${lat.toFixed(10)}\nLongitude: ${lon.toFixed(10)}`);
 };
 
@@ -2341,6 +2346,9 @@ window.snapFieldVertexToStandingGps = function() {
 
         map.panTo([lat, lon]);
         selectFieldVertex(fieldSelectedVertexIndex);
+        if (window.VoiceGuidance) {
+            VoiceGuidance.announcePillarSaved(fieldSelectedVertexIndex + 1, liveGpsLocation ? liveGpsLocation.accuracy : null, true);
+        }
         alert(`Point #${fieldSelectedVertexIndex + 1} snapped to your standing GPS location!\nLatitude: ${Number(lat).toFixed(10)}\nLongitude: ${Number(lon).toFixed(10)}`);
     };
 
@@ -2549,6 +2557,7 @@ function addManualCoordinatePoint() {
     renderNewSurveyProgress();
     updateMapClickPrompts();
     map.panTo([lat, lon]);
+    if (window.VoiceGuidance) VoiceGuidance.announcePillarSaved(ptNum, 0.5, false);
 }
 
 // Instant Single-Shot Point Capture (Outdoor GPS)
@@ -2571,6 +2580,7 @@ function captureGroundPoint() {
 
     renderNewSurveyProgress();
     updateMapClickPrompts();
+    if (window.VoiceGuidance) VoiceGuidance.announcePillarSaved(ptNum, liveGpsLocation.accuracy, false);
 }
 
 // Centimeter / Sub-Meter Precision Multi-Epoch Averaging
@@ -2650,6 +2660,7 @@ function finishEpochAveraging(samples) {
 
     renderNewSurveyProgress();
     updateMapClickPrompts();
+    if (window.VoiceGuidance) VoiceGuidance.announcePillarSaved(ptNum, finalAcc, false);
     alert(`Cairn Point #${ptNum} recorded with 20-Epoch Precision Average (±${finalAcc.toFixed(2)}m)!`);
 }
 
@@ -2899,6 +2910,7 @@ function startSingleGpsTracker() {
                             warnBanner.style.display = 'flex';
                             if (accNum) accNum.textContent = Math.round(smoothedAcc);
                         }
+                        if (window.VoiceGuidance) VoiceGuidance.announceWeakGps(smoothedAcc);
                     }
                 }
             }
@@ -2909,6 +2921,7 @@ function startSingleGpsTracker() {
             if (lonEl) lonEl.textContent = smoothLon.toFixed(6);
 
             updateMapLiveLocation(smoothLat, smoothLon, smoothedAcc);
+            updateNextPillarDistance(smoothLat, smoothLon, true);
         },
         (err) => console.warn('GPS signal pending:', err),
         {
@@ -5069,4 +5082,99 @@ window.handleAdminExportPdf = async function() {
         </html>
     `);
     printWin.document.close();
+};
+
+// =========================================================================
+// LIVE NEXT-PILLAR DISTANCE & VOICE GUIDANCE HELPERS
+// =========================================================================
+function calcGpsMeters(lat1, lon1, lat2, lon2) {
+    try {
+        if (typeof turf !== 'undefined' && turf.distance) {
+            return turf.distance(turf.point([lon1, lat1]), turf.point([lon2, lat2]), { units: 'meters' });
+        }
+    } catch (e) {}
+    const R = 6371008.8;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLon = (lon2 - lon1) * Math.PI / 180;
+    const a = Math.sin(dLat / 2) ** 2 +
+        Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function getNextPillarTarget(lat, lon) {
+    // 1. Edit Assigned RF mode
+    if (fieldActiveBoundaryData && Array.isArray(fieldActiveBoundaryData.coordinates) && fieldActiveBoundaryData.coordinates.length > 0) {
+        const coords = fieldActiveBoundaryData.coordinates;
+        let nextIdx = 0;
+        if (fieldSelectedVertexIndex !== null && fieldSelectedVertexIndex >= 0 && fieldSelectedVertexIndex < coords.length) {
+            nextIdx = (fieldSelectedVertexIndex + 1) % coords.length;
+        } else {
+            let bestD = Infinity;
+            coords.forEach((c, idx) => {
+                const d = calcGpsMeters(lat, lon, c[1], c[0]);
+                if (d < bestD) { bestD = d; nextIdx = idx; }
+            });
+        }
+        const target = coords[nextIdx];
+        const distM = calcGpsMeters(lat, lon, target[1], target[0]);
+        return { mode: 'EDIT_RF', pillarNum: nextIdx + 1, distMeters: distM };
+    }
+
+    // 2. New Ground Survey mode
+    if (Array.isArray(newSurveyPoints) && newSurveyPoints.length > 0) {
+        const lastPt = newSurveyPoints[newSurveyPoints.length - 1];
+        const distM = calcGpsMeters(lat, lon, lastPt.lat, lastPt.lon);
+        return { mode: 'NEW_RF', pillarNum: lastPt.point_number || newSurveyPoints.length, distMeters: distM };
+    }
+
+    return null;
+}
+
+function updateNextPillarDistance(lat, lon, allowVoice) {
+    if (typeof lat !== 'number' || typeof lon !== 'number') return;
+    const info = getNextPillarTarget(lat, lon);
+
+    const fieldTextEl = document.getElementById('fieldNextPillarText');
+    const newRowEl = document.getElementById('newSurveyNextDistRow');
+    const newTextEl = document.getElementById('newSurveyNextDistText');
+
+    if (!info) {
+        if (fieldTextEl) fieldTextEl.textContent = '—';
+        if (newRowEl) newRowEl.style.display = 'none';
+        return;
+    }
+
+    const rounded = Math.round(info.distMeters);
+    if (info.mode === 'EDIT_RF') {
+        if (fieldTextEl) fieldTextEl.textContent = `#${info.pillarNum} (${rounded} m)`;
+        if (allowVoice && window.VoiceGuidance) {
+            VoiceGuidance.announceNextPillarDistance(info.pillarNum, info.distMeters, false);
+        }
+    } else if (info.mode === 'NEW_RF') {
+        if (newRowEl) newRowEl.style.display = 'flex';
+        if (newTextEl) newTextEl.textContent = `From Pillar #${info.pillarNum}: ${rounded} m`;
+    }
+}
+
+window.speakNextPillarNow = function () {
+    if (!window.VoiceGuidance) return;
+    if (!liveGpsLocation) {
+        VoiceGuidance.playTone('alert');
+        VoiceGuidance.vibrate([120, 60, 120]);
+        VoiceGuidance.speak(
+            'Waiting for GPS signal. Please stand under open sky.',
+            'ஜி.பி.எஸ் சிக்னல் தேடுகிறது. திறந்தவெளியில் நிற்கவும்.'
+        );
+        return;
+    }
+    const info = getNextPillarTarget(liveGpsLocation.lat, liveGpsLocation.lon);
+    if (!info) {
+        VoiceGuidance.playTone('ping');
+        VoiceGuidance.speak(
+            'Select a boundary or capture a pillar first.',
+            'முதலில் ஒரு எல்லையை தேர்வு செய்யவும் அல்லது தூணை பதிவு செய்யவும்.'
+        );
+        return;
+    }
+    VoiceGuidance.announceNextPillarDistance(info.pillarNum, info.distMeters, true);
 };
