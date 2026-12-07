@@ -2143,6 +2143,108 @@ window.loadFieldBoundaryForEditing = async function() {
     selectFieldVertex(0);
 };
 
+let fieldCairnCanvasRenderer = null;
+let fieldCairnViewportHooked = false;
+
+function createFieldDraggableMarker(c, idx) {
+    const isSelected = (idx === fieldSelectedVertexIndex);
+    const icon = L.divIcon({
+        className: 'custom-div-icon',
+        html: `<div class="vertex-marker-icon ${isSelected ? 'selected' : ''}" style="background:${isSelected ? '#0284c7' : '#059669'}; width:28px; height:28px; border:2px solid #ffffff;">${idx + 1}</div>`,
+        iconSize: [28, 28],
+        iconAnchor: [14, 14]
+    });
+
+    const marker = L.marker([c[1], c[0]], { icon: icon, draggable: true }).addTo(vertexMarkersGroup);
+    fieldMarkerInstances[idx] = marker;
+
+    marker.on('click', () => {
+        selectFieldVertex(idx);
+    });
+
+    // Record undo state before dragging starts (Field Officer)
+    marker.on('dragstart', () => {
+        pushVertexUndoState('FIELD');
+    });
+
+    marker.on('drag', (e) => {
+        const pos = e.target.getLatLng();
+        fieldActiveBoundaryData.coordinates[idx] = [Number(pos.lng.toFixed(10)), Number(pos.lat.toFixed(10))];
+        if (activePolygonLayer) {
+            activePolygonLayer.setLatLngs(fieldActiveBoundaryData.coordinates.map(pt => [pt[1], pt[0]]));
+        }
+
+        if (idx === fieldSelectedVertexIndex) {
+            const latInp = document.getElementById('fieldVertexLatInput');
+            const lonInp = document.getElementById('fieldVertexLonInput');
+            if (latInp) latInp.value = pos.lat.toFixed(10);
+            if (lonInp) lonInp.value = pos.lng.toFixed(10);
+        }
+
+        const cl = [...fieldActiveBoundaryData.coordinates, fieldActiveBoundaryData.coordinates[0]];
+        const ha = (turf.area(turf.polygon([cl])) / 10000).toFixed(2);
+        const areaEl = document.getElementById('fieldRfArea');
+        if (areaEl) areaEl.textContent = `${ha} Ha`;
+    });
+
+    // 60fps smooth dragend: never destroy DOM markers!
+    marker.on('dragend', () => {
+        const pos = marker.getLatLng();
+        fieldActiveBoundaryData.coordinates[idx] = [Number(pos.lng.toFixed(10)), Number(pos.lat.toFixed(10))];
+        if (activePolygonLayer) {
+            activePolygonLayer.setLatLngs(fieldActiveBoundaryData.coordinates.map(pt => [pt[1], pt[0]]));
+        }
+        selectFieldVertex(idx);
+    });
+}
+
+function renderVisibleFieldCairns() {
+    if (!fieldActiveBoundaryData || !Array.isArray(fieldActiveBoundaryData.coordinates) || !map) return;
+    vertexMarkersGroup.clearLayers();
+    fieldMarkerInstances = [];
+
+    const coords = fieldActiveBoundaryData.coordinates;
+    const bounds = map.getBounds().pad(0.25);
+    const visibleIndices = [];
+
+    for (let i = 0; i < coords.length; i++) {
+        const c = coords[i];
+        if (bounds.contains([c[1], c[0]])) {
+            visibleIndices.push(i);
+        }
+    }
+
+    // When zoomed in (<= 75 cairns in view), render full draggable numbered markers.
+    // When zoomed out (> 75 cairns in view), render fast Canvas dots so 1200+ cairns never hang mobile maps.
+    if (visibleIndices.length <= 75) {
+        visibleIndices.forEach((idx) => createFieldDraggableMarker(coords[idx], idx));
+    } else {
+        if (!fieldCairnCanvasRenderer && typeof L.canvas === 'function') {
+            fieldCairnCanvasRenderer = L.canvas({ padding: 0.5 });
+        }
+        visibleIndices.forEach((idx) => {
+            if (idx === fieldSelectedVertexIndex) return;
+            const c = coords[idx];
+            const dot = L.circleMarker([c[1], c[0]], {
+                renderer: fieldCairnCanvasRenderer || undefined,
+                radius: 5,
+                color: '#ffffff',
+                weight: 1.5,
+                fillColor: '#059669',
+                fillOpacity: 0.95
+            }).addTo(vertexMarkersGroup);
+            dot.on('click', () => {
+                selectFieldVertex(idx);
+            });
+        });
+    }
+
+    // Always ensure the currently selected cairn has its full numbered marker if valid
+    if (fieldSelectedVertexIndex !== null && fieldSelectedVertexIndex >= 0 && fieldSelectedVertexIndex < coords.length && !fieldMarkerInstances[fieldSelectedVertexIndex]) {
+        createFieldDraggableMarker(coords[fieldSelectedVertexIndex], fieldSelectedVertexIndex);
+    }
+}
+
 window.renderFieldActiveBoundary = function(shouldFitBounds = false) {
     if (!fieldActiveBoundaryData || !fieldActiveBoundaryData.coordinates) return;
 
@@ -2162,67 +2264,24 @@ window.renderFieldActiveBoundary = function(shouldFitBounds = false) {
 
     if (shouldFitBounds) {
         map.fitBounds(activePolygonLayer.getBounds(), { padding: [40, 40] });
+        if (window.autoCacheBoundarySatelliteTiles && currentBoundaryData && currentBoundaryData.coordinates) {
+            window.autoCacheBoundarySatelliteTiles(currentBoundaryData.coordinates, currentBoundaryData.id);
+        }
+        if (window.autoCacheBoundarySatelliteTiles && fieldActiveBoundaryData && fieldActiveBoundaryData.coordinates) {
+            window.autoCacheBoundarySatelliteTiles(fieldActiveBoundaryData.coordinates, fieldActiveBoundaryData.id);
+        }
     }
-    if (window.autoCacheBoundarySatelliteTiles && currentBoundaryData && currentBoundaryData.coordinates) {
-        window.autoCacheBoundarySatelliteTiles(currentBoundaryData.coordinates, currentBoundaryData.id);
+
+    if (!fieldCairnViewportHooked && map) {
+        fieldCairnViewportHooked = true;
+        map.on('moveend zoomend', () => {
+            if (fieldActiveBoundaryData && Array.isArray(fieldActiveBoundaryData.coordinates)) {
+                renderVisibleFieldCairns();
+            }
+        });
     }
 
-    if (window.autoCacheBoundarySatelliteTiles && fieldActiveBoundaryData && fieldActiveBoundaryData.coordinates) {
-        window.autoCacheBoundarySatelliteTiles(fieldActiveBoundaryData.coordinates, fieldActiveBoundaryData.id);
-    }
-
-    // Render Draggable, Clickable Cairn Markers
-    fieldActiveBoundaryData.coordinates.forEach((c, idx) => {
-        const isSelected = (idx === fieldSelectedVertexIndex);
-        const icon = L.divIcon({
-            className: 'custom-div-icon',
-            html: `<div class="vertex-marker-icon ${isSelected ? 'selected' : ''}" style="background:${isSelected ? '#0284c7' : '#059669'}; width:28px; height:28px; border:2px solid #ffffff;">${idx + 1}</div>`,
-            iconSize: [28, 28],
-            iconAnchor: [14, 14]
-        });
-
-        const marker = L.marker([c[1], c[0]], { icon: icon, draggable: true }).addTo(vertexMarkersGroup);
-        fieldMarkerInstances[idx] = marker;
-
-        marker.on('click', () => {
-            selectFieldVertex(idx);
-        });
-
-        // Record undo state before dragging starts (Field Officer)
-        marker.on('dragstart', () => {
-            pushVertexUndoState('FIELD');
-        });
-
-        marker.on('drag', (e) => {
-            const pos = e.target.getLatLng();
-            fieldActiveBoundaryData.coordinates[idx] = [Number(pos.lng.toFixed(10)), Number(pos.lat.toFixed(10))];
-            if (activePolygonLayer) {
-                activePolygonLayer.setLatLngs(fieldActiveBoundaryData.coordinates.map(pt => [pt[1], pt[0]]));
-            }
-
-            if (idx === fieldSelectedVertexIndex) {
-                const latInp = document.getElementById('fieldVertexLatInput');
-                const lonInp = document.getElementById('fieldVertexLonInput');
-                if (latInp) latInp.value = pos.lat.toFixed(10);
-                if (lonInp) lonInp.value = pos.lng.toFixed(10);
-            }
-
-            const cl = [...fieldActiveBoundaryData.coordinates, fieldActiveBoundaryData.coordinates[0]];
-            const ha = (turf.area(turf.polygon([cl])) / 10000).toFixed(2);
-            const areaEl = document.getElementById('fieldRfArea');
-            if (areaEl) areaEl.textContent = `${ha} Ha`;
-        });
-
-        // 60fps smooth dragend: never destroy DOM markers!
-        marker.on('dragend', () => {
-            const pos = marker.getLatLng();
-            fieldActiveBoundaryData.coordinates[idx] = [Number(pos.lng.toFixed(10)), Number(pos.lat.toFixed(10))];
-            if (activePolygonLayer) {
-                activePolygonLayer.setLatLngs(fieldActiveBoundaryData.coordinates.map(pt => [pt[1], pt[0]]));
-            }
-            selectFieldVertex(idx);
-        });
-    });
+    renderVisibleFieldCairns();
 
     // Click line to insert cairn
     activePolygonLayer.on('click', (e) => {
@@ -2272,6 +2331,8 @@ window.selectFieldVertex = function(idx) {
             iconSize: [28, 28],
             iconAnchor: [14, 14]
         }));
+    } else {
+        renderVisibleFieldCairns();
     }
 
     const card = document.getElementById('fieldActiveVertexCard');
@@ -2286,7 +2347,7 @@ window.selectFieldVertex = function(idx) {
         updateNextPillarDistance(
             liveGpsLocation ? liveGpsLocation.lat : null,
             liveGpsLocation ? liveGpsLocation.lon : null,
-            false
+            true
         );
     }
 };
