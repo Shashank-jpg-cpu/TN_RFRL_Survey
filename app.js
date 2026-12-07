@@ -2282,8 +2282,12 @@ window.selectFieldVertex = function(idx) {
     const lonInp = document.getElementById('fieldVertexLonInput');
     if (latInp) latInp.value = Number(c[1]).toFixed(10);
     if (lonInp) lonInp.value = Number(c[0]).toFixed(10);
-    if (liveGpsLocation && typeof updateNextPillarDistance === 'function') {
-        updateNextPillarDistance(liveGpsLocation.lat, liveGpsLocation.lon, false);
+    if (typeof updateNextPillarDistance === 'function') {
+        updateNextPillarDistance(
+            liveGpsLocation ? liveGpsLocation.lat : null,
+            liveGpsLocation ? liveGpsLocation.lon : null,
+            false
+        );
     }
 };
 
@@ -5101,37 +5105,57 @@ function calcGpsMeters(lat1, lon1, lat2, lon2) {
     return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+function formatDistLabel(meters) {
+    if (meters >= 1000) return `${(meters / 1000).toFixed(2)} km`;
+    return `${Math.round(meters)} m`;
+}
+
 function getNextPillarTarget(lat, lon) {
+    const hasGps = typeof lat === 'number' && typeof lon === 'number' && !isNaN(lat) && !isNaN(lon);
+
     // 1. Edit Assigned RF mode
     if (fieldActiveBoundaryData && Array.isArray(fieldActiveBoundaryData.coordinates) && fieldActiveBoundaryData.coordinates.length > 0) {
         const coords = fieldActiveBoundaryData.coordinates;
-        let nextIdx = 0;
-        if (fieldSelectedVertexIndex !== null && fieldSelectedVertexIndex >= 0 && fieldSelectedVertexIndex < coords.length) {
-            nextIdx = (fieldSelectedVertexIndex + 1) % coords.length;
-        } else {
-            let bestD = Infinity;
-            coords.forEach((c, idx) => {
-                const d = calcGpsMeters(lat, lon, c[1], c[0]);
-                if (d < bestD) { bestD = d; nextIdx = idx; }
-            });
+        let currIdx = (fieldSelectedVertexIndex !== null && fieldSelectedVertexIndex >= 0 && fieldSelectedVertexIndex < coords.length)
+            ? fieldSelectedVertexIndex
+            : 0;
+        let nextIdx = (currIdx + 1) % coords.length;
+
+        const currPt = coords[currIdx];
+        const nextPt = coords[nextIdx];
+        const spanMeters = calcGpsMeters(currPt[1], currPt[0], nextPt[1], nextPt[0]);
+
+        if (hasGps) {
+            // Check nearest cairn on this RF to see if officer is actually on-site (< 5 km)
+            let nearestIdx = 0;
+            let nearestDist = Infinity;
+            for (let i = 0; i < coords.length; i++) {
+                const d = calcGpsMeters(lat, lon, coords[i][1], coords[i][0]);
+                if (d < nearestDist) { nearestDist = d; nearestIdx = i; }
+            }
+            if (nearestDist <= 5000) {
+                const targetIdx = (fieldSelectedVertexIndex !== null && fieldSelectedVertexIndex >= 0) ? nextIdx : nearestIdx;
+                const tPt = coords[targetIdx];
+                const gpsMeters = calcGpsMeters(lat, lon, tPt[1], tPt[0]);
+                return { mode: 'EDIT_RF', isLiveGps: true, fromPillar: currIdx + 1, pillarNum: targetIdx + 1, distMeters: gpsMeters };
+            }
         }
-        const target = coords[nextIdx];
-        const distM = calcGpsMeters(lat, lon, target[1], target[0]);
-        return { mode: 'EDIT_RF', pillarNum: nextIdx + 1, distMeters: distM };
+
+        // Desk / off-site mode (> 5 km away or no GPS): show exact boundary distance between consecutive pillars!
+        return { mode: 'EDIT_RF', isLiveGps: false, fromPillar: currIdx + 1, pillarNum: nextIdx + 1, distMeters: spanMeters };
     }
 
     // 2. New Ground Survey mode
-    if (Array.isArray(newSurveyPoints) && newSurveyPoints.length > 0) {
+    if (hasGps && Array.isArray(newSurveyPoints) && newSurveyPoints.length > 0) {
         const lastPt = newSurveyPoints[newSurveyPoints.length - 1];
         const distM = calcGpsMeters(lat, lon, lastPt.lat, lastPt.lon);
-        return { mode: 'NEW_RF', pillarNum: lastPt.point_number || newSurveyPoints.length, distMeters: distM };
+        return { mode: 'NEW_RF', isLiveGps: true, pillarNum: lastPt.point_number || newSurveyPoints.length, distMeters: distM };
     }
 
     return null;
 }
 
 function updateNextPillarDistance(lat, lon, allowVoice) {
-    if (typeof lat !== 'number' || typeof lon !== 'number') return;
     const info = getNextPillarTarget(lat, lon);
 
     const fieldTextEl = document.getElementById('fieldNextPillarText');
@@ -5144,30 +5168,27 @@ function updateNextPillarDistance(lat, lon, allowVoice) {
         return;
     }
 
-    const rounded = Math.round(info.distMeters);
+    const label = formatDistLabel(info.distMeters);
     if (info.mode === 'EDIT_RF') {
-        if (fieldTextEl) fieldTextEl.textContent = `#${info.pillarNum} (${rounded} m)`;
-        if (allowVoice && window.VoiceGuidance) {
+        if (fieldTextEl) {
+            fieldTextEl.textContent = info.isLiveGps
+                ? `#${info.pillarNum} (${label})`
+                : `#${info.fromPillar} → #${info.pillarNum} (${label})`;
+        }
+        if (allowVoice && info.isLiveGps && window.VoiceGuidance) {
             VoiceGuidance.announceNextPillarDistance(info.pillarNum, info.distMeters, false);
         }
     } else if (info.mode === 'NEW_RF') {
         if (newRowEl) newRowEl.style.display = 'flex';
-        if (newTextEl) newTextEl.textContent = `From Pillar #${info.pillarNum}: ${rounded} m`;
+        if (newTextEl) newTextEl.textContent = `From Pillar #${info.pillarNum}: ${label}`;
     }
 }
 
 window.speakNextPillarNow = function () {
     if (!window.VoiceGuidance) return;
-    if (!liveGpsLocation) {
-        VoiceGuidance.playTone('alert');
-        VoiceGuidance.vibrate([120, 60, 120]);
-        VoiceGuidance.speak(
-            'Waiting for GPS signal. Please stand under open sky.',
-            'ஜி.பி.எஸ் சிக்னல் தேடுகிறது. திறந்தவெளியில் நிற்கவும்.'
-        );
-        return;
-    }
-    const info = getNextPillarTarget(liveGpsLocation.lat, liveGpsLocation.lon);
+    const lat = liveGpsLocation ? liveGpsLocation.lat : null;
+    const lon = liveGpsLocation ? liveGpsLocation.lon : null;
+    const info = getNextPillarTarget(lat, lon);
     if (!info) {
         VoiceGuidance.playTone('ping');
         VoiceGuidance.speak(
@@ -5176,5 +5197,14 @@ window.speakNextPillarNow = function () {
         );
         return;
     }
-    VoiceGuidance.announceNextPillarDistance(info.pillarNum, info.distMeters, true);
+    if (info.isLiveGps) {
+        VoiceGuidance.announceNextPillarDistance(info.pillarNum, info.distMeters, true);
+    } else {
+        const rounded = Math.round(info.distMeters);
+        VoiceGuidance.playTone('ping');
+        VoiceGuidance.speak(
+            `${rounded} meters from Pillar ${info.fromPillar} to Pillar ${info.pillarNum}.`,
+            `தூண் ${info.fromPillar}-லிருந்து தூண் ${info.pillarNum}-க்கு ${rounded} மீட்டர் தூரம்.`
+        );
+    }
 };
