@@ -34,7 +34,7 @@
             } catch(e) {}
         })();
     </script>
-    <link rel="stylesheet" href="style.css?v=48">
+    <link rel="stylesheet" href="style.css?v=49">
     <script>
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {
@@ -655,15 +655,6 @@
                         <div class="details-row"><span>Range:</span> <b id="fieldRfRange">—</b></div>
                         <div class="details-row"><span>Total Cairns:</span> <b id="fieldRfCairns" class="text-amber">—</b></div>
                         <div class="details-row"><span>Calculated Area:</span> <b id="fieldRfArea" class="text-green">—</b></div>
-                        <div class="details-row next-pillar-row">
-                            <span>Next Pillar:</span>
-                            <span style="display:flex; align-items:center; gap:6px;">
-                                <b id="fieldNextPillarText" class="text-cyan">—</b>
-                                <button type="button" class="btn-speak-mini" onclick="speakNextPillarNow()" title="Speak distance to next pillar">
-                                    <i class="fa-solid fa-volume-high"></i>
-                                </button>
-                            </span>
-                        </div>
                         <button type="button" class="btn-download-offline-tiles" onclick="downloadCurrentBoundaryOfflineTiles()">
                             <i class="fa-solid fa-satellite-dish"></i>
                             <span id="fieldOfflineTileText">📥 Download Satellite Map for Offline</span>
@@ -1134,7 +1125,7 @@
     <script src="tn_divisions_ranges.js"></script>
     <script src="db.js?v=47"></script>
     <script src="i18n.js?v=49"></script>
-    <script src="voiceGuidance.js?v=48"></script>
+    <script src="voiceGuidance.js?v=49"></script>
     <script src="app.js?v=49"></script>
     <!-- Mobile App Installation Guide Modal -->
     <div id="installGuideModal" class="custom-modal" style="display: none;">
