@@ -2951,6 +2951,22 @@ function startSingleGpsTracker() {
             const accEl = document.getElementById('gpsLiveAccuracy');
             const warnBanner = document.getElementById('gpsWarningBanner');
             const accNum = document.getElementById('gpsAccuracyNum');
+            const simpleLight = document.getElementById('simpleGpsLight');
+            const simpleLightText = document.getElementById('simpleGpsLightText');
+
+            if (simpleLight && simpleLightText) {
+                simpleLight.classList.remove('gps-wait', 'gps-good', 'gps-fair', 'gps-weak');
+                if (acc <= 0.1 || smoothedAcc <= 10) {
+                    simpleLight.classList.add('gps-good');
+                    simpleLightText.textContent = acc <= 0.1 ? 'GPS Ready (RTK)' : `GPS Ready (±${Math.round(smoothedAcc)}m)`;
+                } else if (smoothedAcc <= 25) {
+                    simpleLight.classList.add('gps-fair');
+                    simpleLightText.textContent = `GPS Fair (±${Math.round(smoothedAcc)}m)`;
+                } else {
+                    simpleLight.classList.add('gps-weak');
+                    simpleLightText.textContent = `Weak GPS (±${Math.round(smoothedAcc)}m) — Go Outdoors`;
+                }
+            }
 
             if (accEl) {
                 if (acc <= 0.1) {
@@ -5255,3 +5271,41 @@ window.speakNextPillarNow = function () {
         );
     }
 };
+
+
+// ============================================================================
+// 3-Button Simple Field Mode Toggle
+// ============================================================================
+window.applySimpleFieldMode = function (isSimple) {
+    const panel = document.getElementById('fieldPanel');
+    const btn = document.getElementById('btnToggleFieldMode');
+    const label = document.getElementById('fieldModeToggleText');
+    if (!panel) return;
+
+    if (isSimple) {
+        panel.classList.add('simple-field-mode');
+        if (btn) btn.classList.remove('is-advanced');
+        if (label) label.textContent = 'Advanced';
+    } else {
+        panel.classList.remove('simple-field-mode');
+        if (btn) btn.classList.add('is-advanced');
+        if (label) label.textContent = 'Simple Mode';
+    }
+};
+
+window.toggleSimpleFieldMode = function () {
+    const panel = document.getElementById('fieldPanel');
+    if (!panel) return;
+    const nextSimple = !panel.classList.contains('simple-field-mode');
+    try { localStorage.setItem('tnrfrl_simple_mode', nextSimple ? 'true' : 'false'); } catch (e) {}
+    applySimpleFieldMode(nextSimple);
+};
+
+document.addEventListener('DOMContentLoaded', () => {
+    let isSimple = true;
+    try {
+        const saved = localStorage.getItem('tnrfrl_simple_mode');
+        if (saved === 'false') isSimple = false;
+    } catch (e) {}
+    applySimpleFieldMode(isSimple);
+});

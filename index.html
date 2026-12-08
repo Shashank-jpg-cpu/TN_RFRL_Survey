@@ -602,7 +602,7 @@
             </div>
 
             <!-- Mode 2: Field Officer Portal (Create Ground Survey Only) -->
-            <div id="fieldPanel" class="role-panel" style="display: none;">
+            <div id="fieldPanel" class="role-panel simple-field-mode" style="display: none;">
                 <div class="section-title">
                     <i class="fa-solid fa-person-walking"></i> Field Officer Ground Survey
                 </div>
@@ -610,6 +610,18 @@
                 <div class="division-badge-card">
                     <div>Division: <b id="fieldDivisionTitle">—</b></div>
                     <div>Assigned Range: <b id="fieldRangeTitle" class="text-cyan">—</b></div>
+                </div>
+
+                <!-- 3-Button Simple Field Mode Bar: Green GPS Light + Advanced Toggle -->
+                <div class="simple-mode-bar">
+                    <div id="simpleGpsLight" class="simple-gps-light gps-wait">
+                        <span class="gps-dot"></span>
+                        <span id="simpleGpsLightText">Waiting for GPS...</span>
+                    </div>
+                    <button type="button" id="btnToggleFieldMode" class="btn-advanced-toggle" onclick="toggleSimpleFieldMode()" title="Show or hide technical Lat/Lon &amp; StdDev tools">
+                        <i class="fa-solid fa-sliders"></i>
+                        <span id="fieldModeToggleText">Advanced</span>
+                    </button>
                 </div>
 
                 <!-- Voice Guidance & Vibration Controls (Tamil / English) -->
@@ -674,7 +686,7 @@
                                 <button type="button" class="btn-voice-mini" onclick="speakNextPillarNow()" title="Speak distance to selected point"><i class="fa-solid fa-volume-high"></i></button>
                             </span>
                         </div>
-                        <div class="vertex-coord-editor">
+                        <div class="vertex-coord-editor adv-only">
                             <div class="coord-field">
                                 <label>Latitude (10 Decimals)</label>
                                 <input type="number" step="0.0000000001" id="fieldVertexLatInput" class="form-control" placeholder="e.g. 12.9876543210">
@@ -688,26 +700,26 @@
                             </button>
                         </div>
                         <div class="btn-group-stacked" style="margin-top: 8px;">
-                            <button type="button" class="btn-primary btn-block" onclick="snapFieldVertexToStandingGps()">
-                                <i class="fa-solid fa-crosshairs"></i> Snap to My Standing GPS Location
+                            <button type="button" class="btn-primary btn-block simple-big-btn" onclick="snapFieldVertexToStandingGps()">
+                                <i class="fa-solid fa-location-dot"></i> Mark Pillar Here (My GPS)
                             </button>
                             <!-- Undo Last Vertex Edit (Field Officer) -->
-                            <button type="button" id="btnUndoFieldVertex" class="btn-secondary btn-block" style="background: rgba(51, 65, 85, 0.9); border: 1px solid #64748b; color: #f8fafc; font-weight: 700;" onclick="undoLastVertexEdit()">
-                                <i class="fa-solid fa-rotate-left" style="color: #38bdf8;"></i> Undo Last Vertex Edit
+                            <button type="button" id="btnUndoFieldVertex" class="btn-secondary btn-block simple-big-btn" style="background: rgba(51, 65, 85, 0.9); border: 1px solid #64748b; color: #f8fafc; font-weight: 700;" onclick="undoLastVertexEdit()">
+                                <i class="fa-solid fa-rotate-left" style="color: #38bdf8;"></i> Undo
                             </button>
-                            <button type="button" class="btn-danger btn-block" onclick="deleteFieldSelectedVertex()">
+                            <button type="button" class="btn-danger btn-block adv-only" onclick="deleteFieldSelectedVertex()">
                                 <i class="fa-solid fa-trash-can"></i> Delete Selected Point
                             </button>
                         </div>
-                        <div style="margin-top: 8px; font-size: 11px; color: #94a3b8; line-height: 1.4;">
+                        <div class="adv-only" style="margin-top: 8px; font-size: 11px; color: #94a3b8; line-height: 1.4;">
                             <i class="fa-solid fa-circle-info text-cyan"></i> <b>Tip:</b> Drag any marker on map to shift, click line to insert in-between cairns, or walk to cairn &amp; snap GPS!
                         </div>
                     </div>
 
                     <!-- Submit Revision to DFO -->
                     <div id="fieldSubmitRevisionCard" style="display: none; margin-top: 14px;">
-                        <button type="button" class="btn-success btn-lg btn-block" style="font-weight: 800; padding: 12px 14px;" onclick="submitFieldRfRevision()">
-                            <i class="fa-solid fa-paper-plane"></i> Submit Edited RF Boundary to DFO
+                        <button type="button" class="btn-success btn-lg btn-block simple-big-btn" style="font-weight: 800; padding: 12px 14px;" onclick="submitFieldRfRevision()">
+                            <i class="fa-solid fa-paper-plane"></i> Send to DFO
                         </button>
                     </div>
                 </div>
@@ -723,7 +735,7 @@
                     </div>
 
                 <!-- Live GPS Signal Indicator -->
-                <div class="gps-status-card">
+                <div class="gps-status-card adv-only">
                     <div class="gps-status-header">
                         <span><i class="fa-solid fa-satellite-dish"></i> GPS RECEIVER</span>
                         <span id="gpsLiveAccuracy" class="badge-accuracy">Waiting...</span>
@@ -745,7 +757,7 @@
                 </div>
 
                 <!-- Point Capture Options: Outdoor GPS vs Indoor Manual Testing -->
-                <div class="capture-mode-tabs">
+                <div class="capture-mode-tabs adv-only">
                     <button type="button" id="tabGpsCapture" class="btn-cap-mode active" onclick="switchCaptureMode('GPS')">
                         <i class="fa-solid fa-satellite"></i> Outdoor GPS
                     </button>
@@ -756,16 +768,16 @@
 
                 <!-- Section 1: Outdoor GPS Controls -->
                 <div id="gpsCaptureSection" class="survey-actions">
-                    <button id="btnCapturePoint" class="btn-success btn-lg btn-block" onclick="captureGroundPoint()">
-                        <i class="fa-solid fa-location-dot"></i> Stand Here & Capture Point <span id="nextPointNumber">#1</span>
+                    <button id="btnCapturePoint" class="btn-success btn-lg btn-block simple-big-btn" onclick="captureGroundPoint()">
+                        <i class="fa-solid fa-location-dot"></i> Mark Pillar <span id="nextPointNumber">#1</span>
                     </button>
 
-                    <button id="btnPrecisionCapture" class="btn-accent btn-block" style="margin-top: 8px;" onclick="startMultiEpochAveraging()">
+                    <button id="btnPrecisionCapture" class="btn-accent btn-block adv-only" style="margin-top: 8px;" onclick="startMultiEpochAveraging()">
                         <i class="fa-solid fa-bullseye"></i> 20-Epoch Precision Average (&lt;1m)
                     </button>
 
                     <!-- Live Averaging Progress Box -->
-                    <div id="epochProgressBox" class="epoch-progress-card" style="display: none;">
+                    <div id="epochProgressBox" class="epoch-progress-card adv-only" style="display: none;">
                         <div class="epoch-progress-header">
                             <span><i class="fa-solid fa-satellite fa-spin"></i> Averaging Cairn Position...</span>
                             <span id="epochCountBadge">0 / 20</span>
@@ -812,23 +824,23 @@
                 <!-- Action buttons: Undo, Reset, Submit -->
                 <div class="survey-actions" style="margin-top: 10px;">
                     <div class="btn-row">
-                        <button class="btn-secondary" onclick="undoLastSurveyPoint()">
-                            <i class="fa-solid fa-arrow-rotate-left"></i> Undo Point
+                        <button class="btn-secondary simple-big-btn" style="flex:1;" onclick="undoLastSurveyPoint()">
+                            <i class="fa-solid fa-arrow-rotate-left"></i> Undo
                         </button>
-                        <button class="btn-danger" onclick="resetNewSurvey()">
+                        <button class="btn-danger adv-only" onclick="resetNewSurvey()">
                             <i class="fa-solid fa-trash"></i> Reset
                         </button>
                     </div>
 
-                    <button id="btnSubmitToDfo" class="btn-success btn-lg btn-block" style="margin-top: 10px; font-weight: 800;" onclick="submitSurveyToDfo()">
-                        <i class="fa-solid fa-paper-plane"></i> Submit to DFO Database
+                    <button id="btnSubmitToDfo" class="btn-success btn-lg btn-block simple-big-btn" style="margin-top: 10px; font-weight: 800;" onclick="submitSurveyToDfo()">
+                        <i class="fa-solid fa-paper-plane"></i> Send to DFO
                     </button>
                 </div>
 
                 </div> <!-- End of fieldNewSurveySection -->
 
                 <!-- Recorded Cairns Table with Edit & Individual Point Delete Button -->
-                <div class="captured-points-section">
+                <div class="captured-points-section adv-only">
                     <div class="section-subtitle">
                         Recorded Boundary Cairns (<span id="capturedCount">0</span>)
                     </div>
@@ -838,7 +850,7 @@
                 </div>
 
                 <!-- Mobile App APK Download Block (Field Portal) -->
-                <div class="apk-download-box">
+                <div class="apk-download-box adv-only">
                     <button type="button" class="btn-download-apk-block" onclick="handleInstallApp()" title="Install TN RFRL Survey App on Phone">
                         <i class="fa-brands fa-android apk-icon-large"></i>
                         <div class="apk-btn-text">
@@ -849,7 +861,7 @@
                 </div>
 
                 <!-- Field Officer KML Export -->
-                <div class="panel-footer-actions">
+                <div class="panel-footer-actions adv-only">
                     <button class="btn-accent btn-block" onclick="exportFieldSurveyKml()">
                         <i class="fa-solid fa-download"></i> Download Local KML Backup
                     </button>

@@ -3304,3 +3304,101 @@ html[lang="ta"] .btn-warning {
     font-weight: 600;
     color: #e2e8f0;
 }
+
+
+/* ============================================================================
+   3-Button Simple Field Mode (Easy Usability for Non-Technical Field Staff)
+   ============================================================================ */
+#fieldPanel.simple-field-mode .adv-only {
+    display: none !important;
+}
+
+.simple-mode-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+}
+
+.simple-gps-light {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 11px;
+    border-radius: 10px;
+    font-size: 12.5px;
+    font-weight: 700;
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    background: rgba(15, 23, 42, 0.7);
+    color: #e2e8f0;
+}
+
+.simple-gps-light .gps-dot {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: #94a3b8;
+    box-shadow: 0 0 8px rgba(148, 163, 184, 0.6);
+}
+
+.simple-gps-light.gps-good {
+    background: rgba(16, 185, 129, 0.16);
+    border-color: rgba(16, 185, 129, 0.55);
+    color: #6ee7b7;
+}
+.simple-gps-light.gps-good .gps-dot {
+    background: #10b981;
+    box-shadow: 0 0 10px #10b981;
+}
+
+.simple-gps-light.gps-fair {
+    background: rgba(245, 158, 11, 0.16);
+    border-color: rgba(245, 158, 11, 0.55);
+    color: #fcd34d;
+}
+.simple-gps-light.gps-fair .gps-dot {
+    background: #f59e0b;
+    box-shadow: 0 0 10px #f59e0b;
+}
+
+.simple-gps-light.gps-weak {
+    background: rgba(239, 68, 68, 0.16);
+    border-color: rgba(239, 68, 68, 0.55);
+    color: #fca5a5;
+}
+.simple-gps-light.gps-weak .gps-dot {
+    background: #ef4444;
+    box-shadow: 0 0 10px #ef4444;
+}
+
+.btn-advanced-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    border: 1px solid rgba(100, 116, 139, 0.5);
+    background: rgba(30, 41, 59, 0.85);
+    color: #cbd5e1;
+    white-space: nowrap;
+}
+
+.btn-advanced-toggle.is-advanced {
+    background: rgba(56, 189, 248, 0.18);
+    border-color: #38bdf8;
+    color: #38bdf8;
+}
+
+#fieldPanel.simple-field-mode .simple-big-btn {
+    padding: 13px 14px !important;
+    font-size: 14.5px !important;
+    font-weight: 800 !important;
+    border-radius: 11px !important;
+    letter-spacing: 0.2px;
+}
